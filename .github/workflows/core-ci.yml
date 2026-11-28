@@ -54,6 +54,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # The Windows runner shares this PC's memory: two parallel compile jobs stay inside the paging file.
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_BUILD_JOBS=2" >> $env:GITHUB_ENV
       - run: cargo build --release -p relayd -p transferd-relay -p transferd-cat
       - uses: actions/upload-artifact@v4
         with:

@@ -90,6 +90,10 @@ jobs:
           toolchain: stable
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libappindicator3-dev libglib2.0-dev libasound2-dev libpulse-dev libxdo-dev libv4l-dev
+      # The Windows runner shares this PC's memory: two parallel compile jobs stay inside the paging file.
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_BUILD_JOBS=2" >> $env:GITHUB_ENV
       - run: cargo build --release --workspace
       - uses: actions/upload-artifact@v4
         with:

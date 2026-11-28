@@ -47,6 +47,8 @@ jobs:
   pwsh:
     name: pwsh provider (real PowerShell)
     runs-on: [self-hosted, Windows, X64]
+    env:
+      CARGO_BUILD_JOBS: 2  # the Windows runner shares this PC's memory; see the paging-file note in the build job
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     defaults:
       run:
