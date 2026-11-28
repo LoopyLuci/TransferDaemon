@@ -12,12 +12,18 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
 
+# Every job runs on the project's own self-hosted runners, never on a GitHub-hosted machine: Linux, plus the
+# Windows leg of the build. The repository is public, so a pull request from a fork must never run on a
+# self-hosted runner: each job below checks that the pull request comes from this repository. Runners must be
+# registered before any job starts; until one is, jobs stay queued.
+#
 # Everything in this workflow builds from this repository alone. No GUI toolkit,
 # no daemon, no system libraries beyond the Rust toolchain.
 jobs:
   check:
     name: format, clippy, tests
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -32,20 +38,30 @@ jobs:
       - run: cargo test --workspace --all-features
 
   build:
-    name: build relay binaries (${{ matrix.os }})
+    name: build relay binaries (${{ matrix.label }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+        include:
+          - label: Linux
+            artifact: linux
+          - label: Windows
+            artifact: windows
+          # macOS is not built here: there is no macOS self-hosted runner yet. Add it back when one is registered.
+    runs-on: [self-hosted, "${{ matrix.label }}", X64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # The Windows runner shares this PC's memory: two parallel compile jobs stay inside the paging file.
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_BUILD_JOBS=2" >> $env:GITHUB_ENV
       - run: cargo build --release -p relayd -p transferd-relay -p transferd-cat
       - uses: actions/upload-artifact@v4
         with:
-          name: transferd-core-${{ matrix.os }}
+          name: transferd-core-${{ matrix.artifact }}
           path: |
             target/release/relayd*
             target/release/relayd-ws*
@@ -54,7 +70,8 @@ jobs:
 
   fuzz:
     name: fuzz smoke (relay protocol parser)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
@@ -64,7 +81,8 @@ jobs:
 
   python:
     name: python (tests, including interop with the reference)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -82,7 +100,8 @@ jobs:
 
   typescript:
     name: typescript (tests, including interop with the reference)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -102,8 +121,8 @@ jobs:
 
   audit:
     name: dependency audit
-    runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request'
+    runs-on: [self-hosted, Linux, X64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
