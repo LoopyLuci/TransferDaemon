@@ -10,12 +10,9 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
 
-# Every job runs on the project's own self-hosted Linux runner, never on a GitHub-hosted machine. The
-# repository is public, so a pull request from a fork must never run on a self-hosted runner: each job below
-# checks that the pull request comes from this repository.
-#
-# The PowerShell provider test (pwsh::tests) was a Windows job on GitHub's machines. It is left out until a
-# Windows runner is registered for this repository; the Linux job above does not run it.
+# Every job runs on the project's own self-hosted runners, never on a GitHub-hosted machine: Linux for the check,
+# Windows for the PowerShell provider test. The repository is public, so a pull request from a fork must never run
+# on a self-hosted runner: each job below checks that the pull request comes from this repository.
 jobs:
   check:
     name: check + test + clippy
@@ -46,3 +43,21 @@ jobs:
 
       - name: test
         run: cargo test --workspace
+
+  pwsh:
+    name: pwsh provider (real PowerShell)
+    runs-on: [self-hosted, Windows, X64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    defaults:
+      run:
+        working-directory: harbor
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: harbor
+      - name: check that pwsh is installed on the runner
+        run: pwsh -NoProfile -Command "Get-Command pwsh | Select-Object Source"
+      - name: test pwsh provider
+        run: cargo test -p harbor-providers pwsh::tests
