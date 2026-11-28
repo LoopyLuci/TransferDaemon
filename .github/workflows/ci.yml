@@ -78,10 +78,13 @@ jobs:
         include:
           - label: Linux
             artifact: linux
+            runs_on: '["self-hosted", "Linux", "X64"]'
+          # The Windows leg needs the MSVC toolchain (Visual Studio Build Tools, C++ workload), which only the msvc runners have.
           - label: Windows
             artifact: windows
+            runs_on: '["self-hosted", "Windows", "X64", "msvc"]'
           # macOS is not built here: there is no macOS self-hosted runner yet. Add it back when one is registered.
-    runs-on: [self-hosted, "${{ matrix.label }}", X64]
+    runs-on: ${{ fromJSON(matrix.runs_on) }}
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
