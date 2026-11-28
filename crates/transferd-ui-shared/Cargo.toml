@@ -23,7 +23,7 @@ tracing     = { workspace = true }
 aes-gcm     = { workspace = true }
 blake3      = { workspace = true }
 
-rusqlite   = { version = "0.31", features = ["bundled"] }
+rusqlite   = { version = "0.43", features = ["bundled"] }
 serde_json = "1"
 qrcode     = "0.14"
 image      = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
@@ -39,5 +39,5 @@ notify-rust = { workspace = true }
 # Native file dialogs (QR-import etc.) are desktop-only. rfd has no Android or
 # iOS backend, so gate it to non-mobile targets to keep the mobile builds clean.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-rfd = "0.14"
+rfd = "0.17"
 

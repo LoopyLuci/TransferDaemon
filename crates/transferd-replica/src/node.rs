@@ -194,7 +194,7 @@ fn query(db: &Connection, sql: &str) -> Result<Reply, String> {
     if !st.readonly() {
         return Err("query takes a read-only statement (use exec to change data)".into());
     }
-    let columns: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
+    let columns: Vec<String> = st.column_names().map(|s| s.to_string()).collect();
     let n = columns.len();
     let rows = st.query_map([], |r| {
         (0..n).map(|i| {
