@@ -13,16 +13,18 @@ use crate::media::MediaCapture;
 use crate::types::{AudioSamples, CallState, IceCandidateInit, VideoFrame};
 
 // webrtc-rs imports
-use webrtc::api::APIBuilder;
-use webrtc::api::media_engine::MediaEngine;
-use webrtc::api::setting_engine::SettingEngine;
-use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
-use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
-use webrtc::peer_connection::configuration::RTCConfiguration;
-use webrtc::peer_connection::RTCPeerConnection;
-use webrtc::track::track_local::track_local_static_rtp::TrackLocalStaticRTP;
-use webrtc::track::track_local::{TrackLocal, TrackLocalWriter};
-use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability;
+use bytes::Bytes;
+use rtc::rtp;
+use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpEncodingParameters, RtpCodecKind};
+use webrtc::media_stream::MediaStreamTrack;
+use webrtc::media_stream::track_local::TrackLocal;
+use webrtc::media_stream::track_local::static_rtp::TrackLocalStaticRTP;
+use webrtc::media_stream::track_remote::{TrackRemote, TrackRemoteEvent};
+use webrtc::peer_connection::{
+    MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler,
+    RTCConfiguration, RTCIceCandidateInit, RTCPeerConnectionIceEvent, RTCPeerConnectionState,
+    RTCSessionDescription,
+};
 
 // ---------------------------------------------------------------------------
 // RtcCallSession
@@ -72,10 +74,9 @@ pub struct RtcCallSession {
 
     /// ICE candidates queued by `on_ice_candidate` callbacks.
     pub ice_rx: mpsc::Receiver<IceCandidateInit>,
-    ice_tx: mpsc::Sender<IceCandidateInit>,
 
     /// The underlying WebRTC peer connection.
-    peer_connection: Arc<RTCPeerConnection>,
+    peer_connection: Arc<dyn PeerConnection>,
 
     /// Audio track for sending local audio to remote.
     audio_track: Option<Arc<TrackLocalStaticRTP>>,
@@ -108,7 +109,7 @@ impl RtcCallSession {
             conv_id: conv_id.clone(),
         }));
 
-        let (pc, ice_tx, ice_rx, audio_track, remote_audio_rx, tasks) =
+        let (pc, ice_rx, audio_track, remote_audio_rx, tasks) =
             setup_peer_connection(&call_id).await?;
 
         let (audio_stop_tx, audio_stop_rx) = mpsc::channel(1);
@@ -124,7 +125,6 @@ impl RtcCallSession {
             remote_audio_rx,
             remote_video_rx: None,
             ice_rx,
-            ice_tx,
             peer_connection: pc,
             audio_track,
             video_track: None,
@@ -135,9 +135,6 @@ impl RtcCallSession {
 
         // Set up media capture forwarding
         session.start_media_capture(media, audio_stop_rx, video_stop_rx).await;
-
-        // Set up ICE candidate forwarding
-        session.setup_ice_forwarding().await;
 
         // Generate SDP offer, applying the configured bandwidth cap.
         let mut offer = session.peer_connection.create_offer(None).await
@@ -171,7 +168,7 @@ impl RtcCallSession {
             remote_sdp: remote_sdp.clone(),
         }));
 
-        let (pc, ice_tx, ice_rx, audio_track, remote_audio_rx, tasks) =
+        let (pc, ice_rx, audio_track, remote_audio_rx, tasks) =
             setup_peer_connection(&call_id).await?;
 
         let (audio_stop_tx, audio_stop_rx) = mpsc::channel(1);
@@ -187,7 +184,6 @@ impl RtcCallSession {
             remote_audio_rx,
             remote_video_rx: None,
             ice_rx,
-            ice_tx,
             peer_connection: pc,
             audio_track,
             video_track: None,
@@ -198,9 +194,6 @@ impl RtcCallSession {
 
         // Set up media capture forwarding
         session.start_media_capture(media, audio_stop_rx, video_stop_rx).await;
-
-        // Set up ICE candidate forwarding
-        session.setup_ice_forwarding().await;
 
         // Set remote description (offer from caller)
         let offer: RTCSessionDescription = serde_json::from_str(&remote_sdp)
@@ -265,7 +258,7 @@ impl RtcCallSession {
     /// Inject an external ICE candidate (from the remote peer) into the session.
     pub async fn add_remote_ice(&self, candidate: IceCandidateInit) {
         // Parse the ICE candidate and add it to the peer connection
-        let ice_init = webrtc::ice_transport::ice_candidate::RTCIceCandidateInit {
+        let ice_init = RTCIceCandidateInit {
             candidate: candidate.candidate,
             sdp_mid: candidate.sdp_mid,
             sdp_mline_index: candidate.sdp_mline_index,
@@ -313,27 +306,28 @@ impl RtcCallSession {
                                 .map(|&s| (s * 32767.0).clamp(-32768.0, 32767.0) as i16)
                                 .collect();
 
-                            // Create RTP payload with proper header
-                            let mut payload = Vec::with_capacity(12 + i16_samples.len() * 2);
-
-                            // RTP Header (12 bytes)
-                            // Version=2, Padding=0, Extension=0, CSRC=0, Marker=0
-                            payload.push(0x80); // V=2, P=0, X=0, CC=0
-                            payload.push(111);  // PT=111 (Opus)
-                            // Sequence number (big-endian)
-                            payload.extend_from_slice(&sequence_number.to_be_bytes());
-                            // Timestamp (48kHz, big-endian)
-                            let timestamp = (sequence_number as u32) * 480; // 20ms frames
-                            payload.extend_from_slice(&timestamp.to_be_bytes());
-                            // SSRC (big-endian)
-                            payload.extend_from_slice(&ssrc.to_be_bytes());
-
-                            // Audio payload (i16 PCM)
+                            // Audio payload (i16 PCM, big-endian). webrtc 0.21 takes a
+                            // parsed RTP packet, so the header is built as fields below.
+                            let mut payload = Vec::with_capacity(i16_samples.len() * 2);
                             for &sample in &i16_samples {
                                 payload.extend_from_slice(&sample.to_be_bytes());
                             }
 
-                            if let Err(e) = track.write(&payload).await {
+                            // Timestamp (48kHz, 20ms frames)
+                            let timestamp = (sequence_number as u32) * 480;
+                            let packet = rtp::Packet {
+                                header: rtp::header::Header {
+                                    version: 2,        // P=0, X=0, CC=0, M=0
+                                    payload_type: 111, // PT=111 (Opus)
+                                    sequence_number,
+                                    timestamp,
+                                    ssrc,
+                                    ..Default::default()
+                                },
+                                payload: Bytes::from(payload),
+                            };
+
+                            if let Err(e) = track.write_rtp(packet).await {
                                 tracing::error!("[WebRTC] Error writing audio: {e}");
                             }
                             sequence_number = sequence_number.wrapping_add(1);
@@ -367,20 +361,22 @@ impl RtcCallSession {
                                         // careful integration. For now, sending raw RGBA.
                                         // In production, this would use VP8 encoding for proper
                                         // video compression and interoperability.
-                                        let mut payload = Vec::with_capacity(12 + frame.rgba.len());
+                                        // Timestamp (30fps @ 90kHz)
+                                        let timestamp = (sequence_number as u32) * 900;
+                                        let packet = rtp::Packet {
+                                            header: rtp::header::Header {
+                                                version: 2,
+                                                payload_type: 96, // PT=96 (VP8)
+                                                sequence_number,
+                                                timestamp,
+                                                ssrc,
+                                                ..Default::default()
+                                            },
+                                            // Video payload (raw frame data)
+                                            payload: Bytes::from(frame.rgba),
+                                        };
 
-                                        // RTP Header (12 bytes)
-                                        payload.push(0x80); // V=2, P=0, X=0, CC=0
-                                        payload.push(96);   // PT=96 (VP8)
-                                        payload.extend_from_slice(&sequence_number.to_be_bytes());
-                                        let timestamp = (sequence_number as u32) * 900; // 30fps @ 90kHz
-                                        payload.extend_from_slice(&timestamp.to_be_bytes());
-                                        payload.extend_from_slice(&ssrc.to_be_bytes());
-
-                                        // Video payload (raw frame data)
-                                        payload.extend_from_slice(&frame.rgba);
-
-                                        if let Err(e) = track.write(&payload).await {
+                                        if let Err(e) = track.write_rtp(packet).await {
                                             tracing::error!("[WebRTC] Error writing video: {e}");
                                         }
                                         sequence_number = sequence_number.wrapping_add(1);
@@ -402,26 +398,6 @@ impl RtcCallSession {
             }
         }
     }
-
-    async fn setup_ice_forwarding(&mut self) {
-        let ice_tx = self.ice_tx.clone();
-
-        self.peer_connection.on_ice_candidate(Box::new(move |candidate: Option<webrtc::ice_transport::ice_candidate::RTCIceCandidate>| {
-            let ice_tx = ice_tx.clone();
-            Box::pin(async move {
-                if let Some(candidate) = candidate {
-                    if let Ok(json) = candidate.to_json() {
-                        let ice_candidate = IceCandidateInit {
-                            candidate: json.candidate,
-                            sdp_mid: json.sdp_mid,
-                            sdp_mline_index: json.sdp_mline_index,
-                        };
-                        let _ = ice_tx.send(ice_candidate).await;
-                    }
-                }
-            })
-        }));
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -432,8 +408,7 @@ async fn setup_peer_connection(
     call_id: &str,
 ) -> Result<
     (
-        Arc<RTCPeerConnection>,
-        mpsc::Sender<IceCandidateInit>,
+        Arc<dyn PeerConnection>,
         mpsc::Receiver<IceCandidateInit>,
         Option<Arc<TrackLocalStaticRTP>>,
         mpsc::Receiver<AudioSamples>,
@@ -450,100 +425,127 @@ async fn setup_peer_connection(
     media_engine.register_default_codecs()
         .map_err(|e| WebRtcError::MediaError(format!("register_default_codecs: {e}")))?;
 
-    // Create setting engine
-    let setting_engine = SettingEngine::default();
-
-    // Create API
-    let api = APIBuilder::new()
-        .with_media_engine(media_engine)
-        .with_setting_engine(setting_engine)
-        .build();
-
-    // Create peer connection
-    let config = RTCConfiguration::default();
-
-    let peer_connection = Arc::new(api.new_peer_connection(config).await
-        .map_err(|e| WebRtcError::PeerConnectionError(e.to_string()))?);
-
-    // Create audio track.  `clock_rate`/`channels` must match the opus codec
-    // registered in the media engine so the SDP offer/answer population finds it.
-    let audio_track = Arc::new(TrackLocalStaticRTP::new(
-        RTCRtpCodecCapability {
-            mime_type: "audio/opus".to_string(),
-            clock_rate: 48000,
-            channels: 2,
-            ..Default::default()
-        },
-        format!("audio-{call_id}"),
-        format!("transferd-audio-{call_id}"),
-    ));
-
-    let _audio_transceiver = peer_connection.add_transceiver_from_track(
-        Arc::clone(&audio_track) as Arc<dyn TrackLocal + Send + Sync>,
-        None,
-    ).await.map_err(|e| WebRtcError::PeerConnectionError(e.to_string()))?;
-
-    // ICE candidate channel
+    // ICE candidate channel and remote audio channel.
     let (ice_tx, ice_rx) = mpsc::channel(16);
-
-    // Monitor connection state
-    peer_connection.on_peer_connection_state_change(Box::new(move |state: RTCPeerConnectionState| {
-        Box::pin(async move {
-            tracing::info!("[WebRTC] Connection state: {:?}", state);
-        })
-    }));
-
-    // Handle incoming tracks from remote peer
     let (remote_audio_tx, remote_audio_rx) = mpsc::channel(64);
-    peer_connection.on_track(Box::new(move |track, _receiver, _transceiver| {
-        let remote_audio_tx = remote_audio_tx.clone();
-        Box::pin(async move {
-            // Read RTP packets from the remote track
-            loop {
-                match track.read_rtp().await {
-                    Ok((packet, _)) => {
-                        // Parse RTP header (12 bytes minimum)
-                        if packet.payload.len() < 12 {
-                            continue;
-                        }
 
-                        // Extract payload (skip 12-byte RTP header)
-                        let payload = &packet.payload[12..];
+    // webrtc 0.21 delivers events to a handler supplied at build time, rather than
+    // through per-event callbacks, so the handler is wired up here.
+    let handler = Arc::new(CallEventHandler {
+        ice_tx,
+        remote_audio_tx,
+    });
 
-                        // Convert i16 PCM samples to f32
-                        // The payload contains i16 samples in big-endian format
-                        let samples: AudioSamples = payload
-                            .as_chunks::<2>()
-                            .0
-                            .iter()
-                            .map(|chunk| {
-                                let i16_sample = i16::from_be_bytes([chunk[0], chunk[1]]);
-                                i16_sample as f32 / 32767.0
-                            })
-                            .collect();
+    // Bind UDP on every interface (ephemeral port). With no UDP address the
+    // connection gathers no host candidates; webrtc 0.12 did this by default.
+    let peer_connection: Arc<dyn PeerConnection> = Arc::new(
+        PeerConnectionBuilder::new()
+            .with_configuration(RTCConfiguration::default())
+            .with_media_engine(media_engine)
+            .with_handler(handler)
+            .with_udp_addrs(vec!["0.0.0.0:0"])
+            .build()
+            .await
+            .map_err(|e| WebRtcError::PeerConnectionError(e.to_string()))?,
+    );
 
-                        if !samples.is_empty() && remote_audio_tx.send(samples).await.is_err() {
-                            tracing::debug!("[WebRTC] Remote audio channel closed");
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        tracing::error!("[WebRTC] Error reading RTP: {e}");
-                        break;
-                    }
-                }
-            }
-        })
-    }));
+    // Create audio track. The codec must match the opus codec registered in the
+    // media engine so the SDP offer/answer population finds it.
+    let audio_track = Arc::new(TrackLocalStaticRTP::new(MediaStreamTrack::new(
+        format!("transferd-audio-{call_id}"), // stream id
+        format!("audio-{call_id}"),           // track id
+        format!("audio-{call_id}"),           // label
+        RtpCodecKind::Audio,
+        vec![RTCRtpEncodingParameters {
+            codec: RTCRtpCodec {
+                mime_type: "audio/opus".to_string(),
+                clock_rate: 48000,
+                channels: 2,
+                ..Default::default()
+            },
+            ..Default::default()
+        }],
+    )));
+
+    let _audio_transceiver = peer_connection
+        .add_transceiver_from_track(Arc::clone(&audio_track) as Arc<dyn TrackLocal>, None)
+        .await
+        .map_err(|e| WebRtcError::PeerConnectionError(e.to_string()))?;
 
     Ok((
         peer_connection,
-        ice_tx,
         ice_rx,
         Some(audio_track),
         remote_audio_rx,
         tasks,
     ))
+}
+
+/// Event handler for a call's peer connection.
+///
+/// The webrtc 0.21 driver awaits each callback inline, so anything that can block
+/// (sending into a bounded channel, reading an incoming track) runs on its own task.
+struct CallEventHandler {
+    ice_tx: mpsc::Sender<IceCandidateInit>,
+    remote_audio_tx: mpsc::Sender<AudioSamples>,
+}
+
+#[async_trait::async_trait]
+impl PeerConnectionEventHandler for CallEventHandler {
+    async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
+        if let Ok(json) = event.candidate.to_json() {
+            let ice_candidate = IceCandidateInit {
+                candidate: json.candidate,
+                sdp_mid: json.sdp_mid,
+                sdp_mline_index: json.sdp_mline_index,
+            };
+            let ice_tx = self.ice_tx.clone();
+            tokio::spawn(async move {
+                let _ = ice_tx.send(ice_candidate).await;
+            });
+        }
+    }
+
+    async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
+        tracing::info!("[WebRTC] Connection state: {:?}", state);
+    }
+
+    async fn on_track(&self, track: Arc<dyn TrackRemote>) {
+        let remote_audio_tx = self.remote_audio_tx.clone();
+        tokio::spawn(async move {
+            // Read RTP packets from the remote track until it ends.
+            while let Some(event) = track.poll().await {
+                let TrackRemoteEvent::OnRtpPacket(packet) = event else {
+                    continue;
+                };
+
+                // Parse RTP header (12 bytes minimum)
+                if packet.payload.len() < 12 {
+                    continue;
+                }
+
+                // Extract payload (skip 12-byte RTP header)
+                let payload = &packet.payload[12..];
+
+                // Convert i16 PCM samples to f32
+                // The payload contains i16 samples in big-endian format
+                let samples: AudioSamples = payload
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|chunk| {
+                        let i16_sample = i16::from_be_bytes([chunk[0], chunk[1]]);
+                        i16_sample as f32 / 32767.0
+                    })
+                    .collect();
+
+                if !samples.is_empty() && remote_audio_tx.send(samples).await.is_err() {
+                    tracing::debug!("[WebRTC] Remote audio channel closed");
+                    break;
+                }
+            }
+        });
+    }
 }
 
 // ---------------------------------------------------------------------------

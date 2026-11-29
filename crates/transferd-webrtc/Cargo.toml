@@ -15,8 +15,10 @@ serde_json   = "1"
 tonic        = { version = "0.11", optional = true }
 transferd-api = { path = "../transferd-api", optional = true }
 cpal         = { workspace = true, optional = true }
-webrtc       = { version = "0.12", optional = true }
-webrtc-util  = { version = "0.9", optional = true }
+webrtc       = { version = "0.21.1", optional = true }
+# `rtc` provides the RTP packet and RTP codec types that webrtc 0.21 takes as
+# arguments but does not re-export. Same version and features as webrtc's own.
+rtc          = { version = "0.21.1", optional = true, default-features = false }
 bytes        = { workspace = true }
 tracing      = { workspace = true }
 
@@ -24,7 +26,7 @@ tracing      = { workspace = true }
 default      = ["real-webrtc"]
 grpc-signaling   = ["tonic", "transferd-api"]
 desktop-capture  = ["cpal", "nokhwa"]
-real-webrtc      = ["webrtc", "webrtc-util"]
+real-webrtc      = ["webrtc", "rtc"]
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nokhwa = { workspace = true, features = ["input-msmf"],  optional = true }
