@@ -46,7 +46,8 @@ jobs:
 
   pwsh:
     name: pwsh provider (real PowerShell)
-    runs-on: [self-hosted, Windows, X64]
+    # The job compiles Rust (cargo test), which needs the MSVC linker: only the msvc runners have it.
+    runs-on: [self-hosted, Windows, X64, msvc]
     env:
       CARGO_BUILD_JOBS: 2  # the Windows runner shares this PC's memory; see the paging-file note in the build job
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
