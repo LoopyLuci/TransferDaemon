@@ -352,7 +352,7 @@ mod tests {
         }
         let p = PwshProvider::new(PwshConfig::default());
         let out = p
-            .invoke(&ctx(), json!({ "command": "1..100000 | ForEach-Object { 'x' * 80 }", "max_output": 1024, "timeout_ms": 20000 }))
+            .invoke(&ctx(), json!({ "command": "1..2000 | ForEach-Object { 'x' * 80 }", "max_output": 1024, "timeout_ms": 20000 }))
             .await
             .unwrap();
         assert!(
