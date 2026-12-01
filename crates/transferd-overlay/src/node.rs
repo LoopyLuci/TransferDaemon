@@ -1766,9 +1766,12 @@ impl OverlayNode {
         &self,
         config: Option<crate::dns::MeshDnsConfig>,
     ) -> Result<serde_json::Value> {
-        // Stop the old one first: the new one usually wants the same port.
+        // Stop the old one first, and wait for it to let go of the port: the new one usually
+        // wants the same port.
         let old = self.inner.mesh_dns.lock().take();
-        drop(old);
+        if let Some(old) = old {
+            old.shutdown().await;
+        }
         let Some(config) = config else {
             *self.inner.mesh_dns_config.lock() = None;
             self.emit(OverlayEvent::new("dns.off", self.node_id(), ""));

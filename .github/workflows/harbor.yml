@@ -10,10 +10,14 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
 
+# Every job runs on the project's own self-hosted runners, never on a GitHub-hosted machine: Linux for the check,
+# Windows for the PowerShell provider test. The repository is public, so a pull request from a fork must never run
+# on a self-hosted runner: each job below checks that the pull request comes from this repository.
 jobs:
   check:
     name: check + test + clippy
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     defaults:
       run:
         working-directory: harbor
@@ -42,7 +46,11 @@ jobs:
 
   pwsh:
     name: pwsh provider (real PowerShell)
-    runs-on: windows-latest
+    # The job compiles Rust (cargo test), which needs the MSVC linker: only the msvc runners have it.
+    runs-on: [self-hosted, Windows, X64, msvc]
+    env:
+      CARGO_BUILD_JOBS: 2  # the Windows runner shares this PC's memory; see the paging-file note in the build job
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     defaults:
       run:
         working-directory: harbor
@@ -52,7 +60,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: harbor
-      - name: install pwsh (runs on GitHub runners by default)
+      - name: check that pwsh is installed on the runner
         run: pwsh -NoProfile -Command "Get-Command pwsh | Select-Object Source"
       - name: test pwsh provider
         run: cargo test -p harbor-providers pwsh::tests

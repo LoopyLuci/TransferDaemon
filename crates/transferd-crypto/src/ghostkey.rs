@@ -21,7 +21,7 @@ use num_traits::{One, Zero};
 use rand::RngCore;
 use rsa::pkcs8::{DecodePublicKey, EncodePublicKey};
 use rsa::traits::PublicKeyParts;
-use rsa::{Pss, RsaPrivateKey, RsaPublicKey};
+use rsa::{BoxedUint, Pss, PrivateKey, PublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha384};
 
@@ -106,9 +106,14 @@ fn i2osp(x: &BigUint, len: usize) -> Result<Vec<u8>, GhostKeyError> {
     Ok(out)
 }
 
-/// The issuer's public key as num-bigint-dig values (rsa 0.9 hands out its own BigUint, the same type).
-fn n_e(pk: &RsaPublicKey) -> (BigUint, BigUint) {
-    (BigUint::from_bytes_be(&pk.n().to_bytes_be()), BigUint::from_bytes_be(&pk.e().to_bytes_be()))
+/// The issuer's public key as num-bigint-dig values, for the blinding arithmetic (rsa 0.10 uses crypto-bigint).
+fn n_e(pk: &PublicKey) -> (BigUint, BigUint) {
+    (BigUint::from_bytes_be(&pk.n().to_be_bytes()), BigUint::from_bytes_be(&pk.e().to_be_bytes()))
+}
+
+/// The operating-system RNG for rsa 0.10, which takes a rand_core 0.10 `TryCryptoRng`.
+fn rsa_rng() -> rsa::rand_core::UnwrapErr<getrandom::SysRng> {
+    rsa::rand_core::UnwrapErr(getrandom::SysRng)
 }
 
 fn ghost_message(tier: &str, ghost_pub: &[u8; 32]) -> Vec<u8> {
@@ -123,7 +128,7 @@ fn ghost_message(tier: &str, ghost_pub: &[u8; 32]) -> Vec<u8> {
 
 /// An issuer key for one tier. Keep the private part offline or on the relay; publish [`IssuerPublic`].
 pub struct Issuer {
-    key: RsaPrivateKey,
+    key: PrivateKey,
     pub public: IssuerPublic,
 }
 
@@ -137,8 +142,8 @@ pub struct IssuerPublic {
 }
 
 impl IssuerPublic {
-    pub fn rsa(&self) -> Result<RsaPublicKey, GhostKeyError> {
-        RsaPublicKey::from_public_key_der(&self.spki).map_err(|e| GhostKeyError::Encoding(e.to_string()))
+    pub fn rsa(&self) -> Result<PublicKey, GhostKeyError> {
+        PublicKey::from_public_key_der(&self.spki).map_err(|e| GhostKeyError::Encoding(e.to_string()))
     }
     /// blake3 of the SPKI, first 8 bytes in hex: how certificates name their issuer.
     pub fn id(&self) -> String {
@@ -154,16 +159,16 @@ impl Issuer {
         if tier.len() > 64 {
             return Err(GhostKeyError::Encoding("a tier is at most 64 bytes".into()));
         }
-        let key = RsaPrivateKey::new(&mut rand::thread_rng(), bits)?;
+        let key = PrivateKey::new(&mut rsa_rng(), bits)?;
         Self::from_private(name, tier, key)
     }
 
-    pub fn from_private(name: &str, tier: &str, key: RsaPrivateKey) -> Result<Self, GhostKeyError> {
+    pub fn from_private(name: &str, tier: &str, key: PrivateKey) -> Result<Self, GhostKeyError> {
         let spki = key.to_public_key().to_public_key_der().map_err(|e| GhostKeyError::Encoding(e.to_string()))?.into_vec();
         Ok(Self { key, public: IssuerPublic { name: name.into(), tier: tier.into(), spki } })
     }
 
-    pub fn private_key(&self) -> &RsaPrivateKey {
+    pub fn private_key(&self) -> &PrivateKey {
         &self.key
     }
 
@@ -182,7 +187,7 @@ impl Issuer {
             return Err(GhostKeyError::Encoding("an issuer secret has a name, a tier and a key".into()));
         };
         let der = hex::decode(der.trim()).map_err(|e| GhostKeyError::Encoding(e.to_string()))?;
-        let key = RsaPrivateKey::from_pkcs8_der(&der).map_err(|e| GhostKeyError::Encoding(e.to_string()))?;
+        let key = PrivateKey::from_pkcs8_der(&der).map_err(|e| GhostKeyError::Encoding(e.to_string()))?;
         Self::from_private(name, tier, key)
     }
 }
@@ -225,16 +230,17 @@ impl Issuer {
         if blinded.len() != k {
             return Err(GhostKeyError::Length { expected: k, got: blinded.len() });
         }
-        let m = rsa::BigUint::from_bytes_be(blinded);
-        if &m >= self.key.n() {
+        let n = BigUint::from_bytes_be(&self.key.n().to_be_bytes());
+        if BigUint::from_bytes_be(blinded) >= n {
             return Err(GhostKeyError::MessageTooLong);
         }
-        let s = rsa::hazmat::rsa_decrypt_and_check(&self.key, Some(&mut rand::thread_rng()), &m)?;
+        let m = BoxedUint::from_be_slice(blinded, (8 * k) as u32).map_err(|e| GhostKeyError::Encoding(e.to_string()))?;
+        let s = rsa::hazmat::rsa_decrypt_and_check(&self.key, Some(&mut rsa_rng()), &m)?;
         // the check RFC 9474 asks for: s^e == m, so a fault never leaks the key
         if rsa::hazmat::rsa_encrypt(&self.key.to_public_key(), &s)? != m {
             return Err(GhostKeyError::BadIssuerSignature);
         }
-        i2osp(&BigUint::from_bytes_be(&s.to_bytes_be()), k)
+        i2osp(&BigUint::from_bytes_be(&s.to_be_bytes()), k)
     }
 }
 
@@ -337,7 +343,7 @@ impl GhostCertificate {
         let mut msg = self.prefix.to_vec();
         msg.extend_from_slice(&ghost_message(&self.tier, &self.ghost_public));
         let hashed = Sha384::digest(&msg);
-        pk.verify(Pss::new_with_salt::<Sha384>(SALT_LEN), &hashed, &self.signature).map_err(|_| GhostKeyError::InvalidCertificate)
+        pk.verify(Pss::<rsa::sha2::Sha384>::new_with_salt(SALT_LEN), &hashed, &self.signature).map_err(|_| GhostKeyError::InvalidCertificate)
     }
 
     /// A message signed by the ghost key this certificate vouches for.

@@ -186,8 +186,8 @@ impl MediaCapture for IosMediaCapture {
 // Swift Bridge Functions (C-ABI)
 // ---------------------------------------------------------------------------
 
-/// These functions would be implemented in Swift and called from Rust.
-/// They are declared here to show the expected interface.
+// These functions would be implemented in Swift and called from Rust.
+// They are declared here to show the expected interface.
 
 // #[no_mangle]
 // pub extern "C" fn ios_audio_start(callback: extern "C" fn(*const f32, usize)) -> bool;
