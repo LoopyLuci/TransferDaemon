@@ -131,7 +131,8 @@ mod tests {
     fn an_idle_lane_beats_a_busy_lane_of_the_same_speed() {
         let busy = lane(10, 100_000_000, 1_000_000);
         let idle = lane(10, 100_000_000, 0);
-        let picked = Ate::new(2, 1 << 20).select_lane(Gsn(0), Gsn(0), &[&busy, &idle], &[16, 16], 65_536);
+        let picked =
+            Ate::new(2, 1 << 20).select_lane(Gsn(0), Gsn(0), &[&busy, &idle], &[16, 16], 65_536);
         assert_eq!(picked, Some(1));
     }
 
@@ -139,7 +140,8 @@ mod tests {
     fn a_fast_lane_with_a_small_backlog_beats_a_slow_idle_lane() {
         let fast = lane(10, 100_000_000, 65_536);
         let slow = lane(10, 10_000_000, 0);
-        let picked = Ate::new(2, 1 << 20).select_lane(Gsn(0), Gsn(0), &[&fast, &slow], &[16, 16], 65_536);
+        let picked =
+            Ate::new(2, 1 << 20).select_lane(Gsn(0), Gsn(0), &[&fast, &slow], &[16, 16], 65_536);
         assert_eq!(picked, Some(0));
     }
 
@@ -147,7 +149,8 @@ mod tests {
     fn a_lane_without_capacity_is_never_picked() {
         let idle = lane(10, 100_000_000, 0);
         let full = lane(1, 1_000_000_000, 0);
-        let picked = Ate::new(2, 1 << 20).select_lane(Gsn(0), Gsn(0), &[&full, &idle], &[0, 16], 1024);
+        let picked =
+            Ate::new(2, 1 << 20).select_lane(Gsn(0), Gsn(0), &[&full, &idle], &[0, 16], 1024);
         assert_eq!(picked, Some(1));
     }
 
@@ -163,6 +166,10 @@ mod tests {
             &[16, 16, 16],
             1024,
         );
-        assert_eq!(pair, Some((1, 2)), "the idle lane first, then the next best");
+        assert_eq!(
+            pair,
+            Some((1, 2)),
+            "the idle lane first, then the next best"
+        );
     }
 }

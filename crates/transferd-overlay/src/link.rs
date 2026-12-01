@@ -220,7 +220,9 @@ impl RouteStats {
     pub fn record_acked(&self, wire_bytes: u64) {
         let _ = self
             .active
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |a| Some(a.saturating_sub(1)));
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |a| {
+                Some(a.saturating_sub(1))
+            });
         let _ = self
             .outstanding
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |a| {
@@ -530,7 +532,8 @@ impl Link for PipeLink {
 /// infinity, so it comes last. The session walks this list when the cheapest route refuses a frame, so one congested
 /// route never holds up the others.
 pub fn ranked_routes<'a>(links: &'a [&'a Arc<dyn Link>]) -> Vec<&'a Arc<dyn Link>> {
-    let mut open: Vec<&'a Arc<dyn Link>> = links.iter().copied().filter(|l| !l.is_closed()).collect();
+    let mut open: Vec<&'a Arc<dyn Link>> =
+        links.iter().copied().filter(|l| !l.is_closed()).collect();
     open.sort_by(|a, b| {
         a.stats()
             .metrics()
@@ -649,7 +652,11 @@ mod tests {
             .take(3)
             .map(|f| f.seq)
             .collect();
-        assert_eq!(seqs, vec![4, 5, 6], "every frame of the read comes back, in order");
+        assert_eq!(
+            seqs,
+            vec![4, 5, 6],
+            "every frame of the read comes back, in order"
+        );
         assert!(link.try_recv().is_none(), "and then nothing");
     }
 
@@ -743,9 +750,17 @@ mod tests {
             outstanding_bytes: 1_000_000,
             up: true,
         };
-        assert!((loaded.cost() - 90.0).abs() < 1e-9, "round trip plus queue time: {}", loaded.cost());
+        assert!(
+            (loaded.cost() - 90.0).abs() < 1e-9,
+            "round trip plus queue time: {}",
+            loaded.cost()
+        );
         // The same route with nothing queued is just its round trip.
-        let idle = RouteMetrics { outstanding_bytes: 0, active: 0, ..loaded };
+        let idle = RouteMetrics {
+            outstanding_bytes: 0,
+            active: 0,
+            ..loaded
+        };
         assert!((idle.cost() - 10.0).abs() < 1e-9);
     }
 

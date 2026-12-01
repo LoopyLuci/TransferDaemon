@@ -189,7 +189,11 @@ impl Link for FramePipe {
     fn send(&self, frame: &Frame) -> Result<()> {
         let sealed = self.sender.seal(&frame.encode())?;
         // Control and interactive frames go on their own queue, so bulk data never holds them up.
-        let queue = if frame.is_bulk() { &self.out } else { &self.control };
+        let queue = if frame.is_bulk() {
+            &self.out
+        } else {
+            &self.control
+        };
         match queue.try_send(sealed) {
             Ok(()) => {
                 self.stats.record_sent(frame.body.len() as u64);
@@ -600,7 +604,10 @@ mod tests {
         while link.send(&bulk_frame(queued)).is_ok() {
             queued += 1;
         }
-        assert_eq!(queued, SEND_QUEUE as u64, "the bulk queue holds SEND_QUEUE frames");
+        assert_eq!(
+            queued, SEND_QUEUE as u64,
+            "the bulk queue holds SEND_QUEUE frames"
+        );
 
         // A control frame is still accepted, and it is the first frame out.
         let control = Frame::bare(protocol::VERSION_CURRENT as u8, kind::WINDOW, queued);

@@ -11,8 +11,8 @@
 use std::fmt::Write as _;
 
 use ml_kem::{
-    B32, Decapsulate, Seed,
     ml_kem_768::{DecapsulationKey as MlDk768, EncapsulationKey as MlEk768},
+    Decapsulate, Seed, B32,
 };
 use transferd_crypto::auth_handshake::{
     AuthInitiatorHello, AuthResponderHello, CIPHERSUITE_HYBRID_X25519_MLKEM768, PROTOCOL_VERSION,

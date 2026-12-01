@@ -111,9 +111,9 @@ impl Session {
             }
 
             let bytes = chunk.payload.len() as u64;
-            let lane_idx = self.ate.select_lane(
-                chunk.gsn, self.send_base, &metrics_refs, &capacities, bytes,
-            );
+            let lane_idx =
+                self.ate
+                    .select_lane(chunk.gsn, self.send_base, &metrics_refs, &capacities, bytes);
 
             if let Some(idx) = lane_idx {
                 // Snapshot metrics before the send for the telemetry record.
@@ -141,7 +141,11 @@ impl Session {
                         // QoS-critical: mirror on a second lane (first arrival wins at receiver).
                         if chunk.qos_critical {
                             let mirror = self.ate.select_two_lanes(
-                                chunk.gsn, self.send_base, &metrics_refs, &capacities, bytes,
+                                chunk.gsn,
+                                self.send_base,
+                                &metrics_refs,
+                                &capacities,
+                                bytes,
                             );
                             if let Some((_, mirror_idx)) = mirror {
                                 if mirror_idx != idx {
@@ -222,11 +226,15 @@ impl Session {
         }
     }
 
-    pub fn pending_len(&self) -> usize { self.pending.len() }
+    pub fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
 
     /// The GSN the next enqueued chunk will be assigned. Used by upper layers to
     /// correlate sent chunks with their message IDs for delivery status.
-    pub fn next_gsn(&self) -> Gsn { self.next_gsn }
+    pub fn next_gsn(&self) -> Gsn {
+        self.next_gsn
+    }
 }
 
 #[cfg(test)]
@@ -236,8 +244,16 @@ mod tests {
 
     fn lanes_for_test() -> Vec<Box<dyn TransportLane>> {
         vec![
-            Box::new(SimulatedWiFiLane::new(1, Duration::from_millis(1), 1_000_000_000.0)),
-            Box::new(SimulatedWiFiLane::new(2, Duration::from_millis(1), 1_000_000_000.0)),
+            Box::new(SimulatedWiFiLane::new(
+                1,
+                Duration::from_millis(1),
+                1_000_000_000.0,
+            )),
+            Box::new(SimulatedWiFiLane::new(
+                2,
+                Duration::from_millis(1),
+                1_000_000_000.0,
+            )),
         ]
     }
 
@@ -259,7 +275,11 @@ mod tests {
         }
         let sent = session.process_tick(&mut lanes).await;
         assert_eq!(sent.len(), 8);
-        assert_eq!(booked(&lanes), 8 * 4096, "every sent chunk is booked on a lane");
+        assert_eq!(
+            booked(&lanes),
+            8 * 4096,
+            "every sent chunk is booked on a lane"
+        );
 
         session.handle_control(ControlMessage::Ack {
             session_id: SessionId([3; 16]),
@@ -286,6 +306,10 @@ mod tests {
         let resent = session.process_tick(&mut lanes).await;
         let gsns: Vec<Gsn> = resent.iter().map(|(_, gsn)| *gsn).collect();
         assert_eq!(gsns, vec![Gsn(2)], "only the missing chunk goes out again");
-        assert_eq!(booked(&lanes), 4 * 1000, "the resend is booked once, in place of the lost copy");
+        assert_eq!(
+            booked(&lanes),
+            4 * 1000,
+            "the resend is booked once, in place of the lost copy"
+        );
     }
 }
