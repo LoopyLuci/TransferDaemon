@@ -36,7 +36,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 use crate::error::{OverlayError, Result};
 use crate::node::OverlayNode;
@@ -147,6 +147,9 @@ pub struct MeshDns {
     listen: SocketAddr,
     failed: Mutex<u64>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
+    /// One task per UDP query in flight. Each holds a clone of the listening socket until it has
+    /// answered, so the address is free only once these have ended too.
+    queries: Arc<Mutex<JoinSet<()>>>,
 }
 
 impl Drop for MeshDns {
@@ -154,6 +157,7 @@ impl Drop for MeshDns {
         for task in self.tasks.lock().drain(..) {
             task.abort();
         }
+        self.queries.lock().abort_all();
     }
 }
 
@@ -189,8 +193,10 @@ impl MeshDns {
             listen,
             failed: Mutex::new(0),
             tasks: Mutex::new(Vec::new()),
+            queries: Arc::new(Mutex::new(JoinSet::new())),
         });
         let udp = Arc::new(udp);
+        let queries = dns.queries.clone();
         let weak = Arc::downgrade(&dns);
         let serve_udp = tokio::spawn(async move {
             let mut buf = vec![0u8; MAX_MESSAGE];
@@ -201,7 +207,10 @@ impl MeshDns {
                 let Some(dns) = weak.upgrade() else { break };
                 let query = buf[..n].to_vec();
                 let socket = udp.clone();
-                tokio::spawn(async move {
+                let mut in_flight = queries.lock();
+                // Reap the queries that have answered, so finished tasks do not pile up.
+                while in_flight.try_join_next().is_some() {}
+                in_flight.spawn(async move {
                     if let Some(answer) = dns.answer(&query).await {
                         let _ = socket.send_to(&fit_for_udp(&query, answer), from).await;
                     }
@@ -234,6 +243,23 @@ impl MeshDns {
     /// Where it answers (UDP and TCP).
     pub fn listen_addr(&self) -> SocketAddr {
         self.listen
+    }
+
+    /// Stop answering, and wait until every task holding a listening socket has ended, so the
+    /// address is free again when this returns. Dropping only aborts the tasks, and an abort
+    /// takes effect later, so a bind right after a drop can still find the port taken.
+    pub async fn shutdown(&self) {
+        let listeners: Vec<JoinHandle<()>> = self.tasks.lock().drain(..).collect();
+        for task in &listeners {
+            task.abort();
+        }
+        for task in listeners {
+            let _ = task.await;
+        }
+        // The listeners have ended, so no new query can start. Now the ones still in flight.
+        let mut queries = std::mem::take(&mut *self.queries.lock());
+        queries.abort_all();
+        while queries.join_next().await.is_some() {}
     }
 
     /// Everything `overlay.dns_status` reports.

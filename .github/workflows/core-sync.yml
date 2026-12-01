@@ -8,12 +8,17 @@ on:
   schedule:
     - cron: '0 5 * * *'  # daily: catches a Transferd change that was never synced here
 
+# Every job runs on the project's own self-hosted Linux runner, never on a GitHub-hosted machine. The
+# repository is public, so a pull request from a fork must never run on a self-hosted runner: the job below
+# checks that the pull request comes from this repository.
+#
 # The core files (core.manifest) must be byte-identical to the main branch of the
 # Transferd repository. This job only reads that repository; it builds nothing from it.
 jobs:
   check:
     name: core files match Transferd main
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
