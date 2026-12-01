@@ -18,7 +18,7 @@ env:
 # registered before any job starts; until one is, jobs stay queued.
 #
 # Everything in this workflow builds from this repository alone, with no daemon. The check job also installs
-# the GTK development packages that --all-features needs (the same packages ci.yml installs).
+# the GTK development packages that --all-features needs.
 jobs:
   check:
     name: format, clippy, tests
@@ -30,8 +30,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      # --all-features builds the GTK-backed crates, which link the system GTK and glib: install the same
-      # development packages as ci.yml.
+      # --all-features builds the GTK-backed crates, which link the system GTK and glib: install their development packages.
       - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libappindicator3-dev libglib2.0-dev libasound2-dev libpulse-dev libxdo-dev libv4l-dev
       # Formatting is reported but not yet enforced: the repo-wide `cargo fmt` sweep is pending.
       - run: cargo fmt --all -- --check
