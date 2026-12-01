@@ -62,9 +62,4 @@ ignore = [
     # 2026-12-31 through the ed25519-dalek 3 / x25519-dalek 3 migration of transferd-crypto. Deadline tracked by the
     # maintainer.
     "RUSTSEC-2026-0620",
-
-    # RUSTSEC-2026-0459 — libsqlite3-sys 0.28.0, via rusqlite 0.31 in TransferDaemon's replica and UI crates.
-    # This repo's lockfile no longer has it (arti-client is removed). It is listed so the two copies of this file
-    # stay identical; the patched release needs rusqlite 0.43 in TransferDaemon. Time-boxed; expires 2026-12-31.
-    "RUSTSEC-2026-0459",
 ]
