@@ -14,15 +14,15 @@ use std::fmt::Write as _;
 use relayd::pow;
 use relayd::protocol as rp;
 use transferd_overlay::identity::{
-    NodeIdentity, accept_invite, base64_url_decode, base64_url_encode, make_invite_with_nonce,
+    accept_invite, base64_url_decode, base64_url_encode, make_invite_with_nonce, NodeIdentity,
 };
 use transferd_overlay::protocol::{
-    Ack, AckBase, Candidate, Close, CtrlAck, Data, Frame, Hello, HelloAck, HelloExt, Open,
-    OpenErr, OpenOk, Ping, Pong, PunchMsg, RouteReport, Routes, ServiceInfo, Window, kind,
+    kind, Ack, AckBase, Candidate, Close, CtrlAck, Data, Frame, Hello, HelloAck, HelloExt, Open,
+    OpenErr, OpenOk, Ping, Pong, PunchMsg, RouteReport, Routes, ServiceInfo, Window,
 };
-use transferd_overlay::punch::{PunchKeys, Probe, ProbeKind, encode_probe};
+use transferd_overlay::punch::{encode_probe, Probe, ProbeKind, PunchKeys};
 use transferd_overlay::relay::pad;
-use transferd_overlay::wire::{Tunnel, derive_link_keys};
+use transferd_overlay::wire::{derive_link_keys, Tunnel};
 
 fn hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
@@ -226,16 +226,7 @@ fn main() {
     ));
     frames.push(frame_entry(
         "ACK_BASE",
-        &Frame::new(
-            2,
-            kind::ACK,
-            9,
-            &AckBase {
-                stream: 3,
-                seq: 6,
-            },
-        )
-        .expect("ACK_BASE"),
+        &Frame::new(2, kind::ACK, 9, &AckBase { stream: 3, seq: 6 }).expect("ACK_BASE"),
     ));
     frames.push(frame_entry(
         "WINDOW",
@@ -356,12 +347,8 @@ fn main() {
     let id = NodeIdentity::from_seed(&pattern(64, 60).try_into().expect("64 bytes"), "alpha");
     let relay = "relay.example:4433".to_string();
     let direct = "192.0.2.10:4000".to_string();
-    let (invite, nonce, expires_at) = make_invite_with_nonce(
-        &id,
-        vec![relay.clone()],
-        vec![direct.clone()],
-        86_400,
-    );
+    let (invite, nonce, expires_at) =
+        make_invite_with_nonce(&id, vec![relay.clone()], vec![direct.clone()], 86_400);
     let verified = accept_invite(&invite).expect("the reference accepts its own invite");
     let body = invite.strip_prefix("tdov2:").expect("prefix");
     let json = String::from_utf8(base64_url_decode(body).expect("base64")).expect("utf8");
@@ -371,15 +358,32 @@ fn main() {
     );
     let tampered_expiry = format!(
         "tdov2:{}",
-        base64_url_encode(json.replacen(&format!("\"expires_at\":{expires_at}"), "\"expires_at\":1", 1).as_bytes())
+        base64_url_encode(
+            json.replacen(
+                &format!("\"expires_at\":{expires_at}"),
+                "\"expires_at\":1",
+                1
+            )
+            .as_bytes()
+        )
     );
     let v1 = invite.replacen("tdov2:", "tdov1:", 1);
     let oversized = format!(
         "tdov2:{}",
-        base64_url_encode(json.replacen("\"name\":\"alpha\"", &format!("\"name\":\"{}\"", "x".repeat(5000)), 1).as_bytes())
+        base64_url_encode(
+            json.replacen(
+                "\"name\":\"alpha\"",
+                &format!("\"name\":\"{}\"", "x".repeat(5000)),
+                1
+            )
+            .as_bytes()
+        )
     );
     for refused in [&tampered_relays, &tampered_expiry, &v1, &oversized] {
-        assert!(accept_invite(refused).is_err(), "the reference must refuse {refused:.40}");
+        assert!(
+            accept_invite(refused).is_err(),
+            "the reference must refuse {refused:.40}"
+        );
     }
     sections.push(format!(
         r#"  "invite": {{

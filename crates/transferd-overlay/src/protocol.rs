@@ -852,7 +852,10 @@ mod tests {
         assert!(!w.accept(0), "0 is still inside the window and was seen");
         // Slide the window on: 2000 is now 8000 behind, outside the 4096 span.
         assert!(w.accept(10_000));
-        assert!(!w.accept(2000), "outside the window: refused by age, not acted on");
+        assert!(
+            !w.accept(2000),
+            "outside the window: refused by age, not acted on"
+        );
         assert!(!w.accept(5000), "5000 is 5000 behind: outside the window");
         assert!(w.accept(6000), "6000 is 4000 behind: inside, and unseen");
         assert!(!w.accept(6000));
@@ -871,7 +874,11 @@ mod tests {
     #[test]
     fn hello_ext_carries_direct_and_reads_the_older_layout() {
         let pairing = Some([7u8; 16]);
-        let new = bincode::serialize(&HelloExt { pairing, direct: vec!["192.168.1.5:7801".into()] }).unwrap();
+        let new = bincode::serialize(&HelloExt {
+            pairing,
+            direct: vec!["192.168.1.5:7801".into()],
+        })
+        .unwrap();
         let got = HelloExt::decode(&new);
         assert_eq!(got.pairing, pairing);
         assert_eq!(got.direct, vec!["192.168.1.5:7801".to_string()]);

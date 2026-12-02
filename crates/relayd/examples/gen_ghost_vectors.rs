@@ -24,18 +24,33 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn main() {
-    let path = std::env::args().nth(1).unwrap_or_else(|| "vectors/ghost.json".into());
+    let path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "vectors/ghost.json".into());
 
     let issuer = Issuer::generate("test relay", "supporter", 2048).expect("a 2048-bit issuer key");
     let me = GhostKey::generate();
     let (blinded, state) = me.blind_request(&issuer.public).expect("blind");
-    let blind_sig = issuer.sign_blinded(&blinded).expect("the issuer signs the blinded value");
-    let cert = me.finish(&issuer.public, state, &blind_sig).expect("unblind and check");
-    cert.verify(&issuer.public).expect("the certificate verifies");
+    let blind_sig = issuer
+        .sign_blinded(&blinded)
+        .expect("the issuer signs the blinded value");
+    let cert = me
+        .finish(&issuer.public, state, &blind_sig)
+        .expect("unblind and check");
+    cert.verify(&issuer.public)
+        .expect("the certificate verifies");
 
     let token: [u8; 32] = std::array::from_fn(|i| (i as u8).wrapping_mul(13).wrapping_add(5));
     let (pow_nonce, seq) = (7u64, 3u32);
-    let msg = ghost_register(RegisterMsg { session_token: token, pow_nonce, seq }, &cert, &me);
+    let msg = ghost_register(
+        RegisterMsg {
+            session_token: token,
+            pow_nonce,
+            seq,
+        },
+        &cert,
+        &me,
+    );
     let body = bincode::serialize(&msg).expect("the registration serialises");
     let cert_bytes = bincode::serialize(&cert).expect("the certificate serialises");
     let bound = binding(&token, seq);
@@ -64,7 +79,10 @@ fn main() {
         body = hex(&body),
     );
 
-    if let Some(dir) = std::path::Path::new(&path).parent().filter(|d| !d.as_os_str().is_empty()) {
+    if let Some(dir) = std::path::Path::new(&path)
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+    {
         std::fs::create_dir_all(dir).expect("create the vectors directory");
     }
     std::fs::write(&path, json).expect("write the ghost vectors");

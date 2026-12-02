@@ -40,14 +40,16 @@ use tokio::sync::mpsc;
 use transferd_overlay::identity::NodeIdentity;
 use transferd_overlay::lanes::{accept_tcp, dial_tcp};
 use transferd_overlay::link::{Link, RouteKind};
-use transferd_overlay::session::{spawn as spawn_session, SessionEvent, SessionHandle, SessionSetup};
 use transferd_overlay::mux::{Mux, OutFrame, StreamId};
 use transferd_overlay::protocol::{
-    Ack, Close, CtrlAck, Data, Frame, Hello, HelloAck, HelloExt, Open, OpenErr, OpenOk,
-    ServiceInfo, VERSION_CURRENT, VERSION_MIN, Window, kind, negotiate,
+    kind, negotiate, Ack, Close, CtrlAck, Data, Frame, Hello, HelloAck, HelloExt, Open, OpenErr,
+    OpenOk, ServiceInfo, Window, VERSION_CURRENT, VERSION_MIN,
+};
+use transferd_overlay::session::{
+    spawn as spawn_session, SessionEvent, SessionHandle, SessionSetup,
 };
 use transferd_overlay::wire::{
-    LinkKeys, Tunnel, TunnelReader, handshake_initiator, handshake_responder, write_frame,
+    handshake_initiator, handshake_responder, write_frame, LinkKeys, Tunnel, TunnelReader,
 };
 
 type Fail = Box<dyn Error>;
@@ -459,7 +461,8 @@ async fn overlay_echo(port: &str, seed_hex: &str) -> Result<(), Fail> {
         description: "echoes every byte back".into(),
     }];
     let (events_tx, mut events) = mpsc::unbounded_channel::<SessionEvent>();
-    let handle = Arc::new(spawn_session(overlay_setup(&me, &peer, services), vec![link], events_tx).await);
+    let handle =
+        Arc::new(spawn_session(overlay_setup(&me, &peer, services), vec![link], events_tx).await);
     let totals = Arc::new(OverlayTotals::default());
 
     let deadline = tokio::time::sleep(OVERLAY_RUN_LIMIT);
@@ -507,7 +510,9 @@ async fn echo_stream(handle: Arc<SessionHandle>, stream: StreamId, totals: Arc<O
     loop {
         match handle.recv(stream).await {
             Ok(Some(bytes)) => {
-                totals.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                totals
+                    .bytes
+                    .fetch_add(bytes.len() as u64, Ordering::Relaxed);
                 if handle.send(stream, bytes, false).await.is_err() {
                     return;
                 }
@@ -544,11 +549,13 @@ async fn overlay_stream(port: &str, seed_hex: &str, expected: &str) -> Result<()
         dial_tcp(1, RouteKind::Direct, &target, &me, Some(expected)).await?;
     let link: Arc<dyn Link> = link;
     let (events_tx, mut events) = mpsc::unbounded_channel::<SessionEvent>();
-    let handle = Arc::new(spawn_session(overlay_setup(&me, &peer, Vec::new()), vec![link], events_tx).await);
+    let handle =
+        Arc::new(spawn_session(overlay_setup(&me, &peer, Vec::new()), vec![link], events_tx).await);
     tokio::spawn(async move { while events.recv().await.is_some() {} });
 
     let payload = stream_payload();
-    let outcome = tokio::time::timeout(OVERLAY_RUN_LIMIT, overlay_exchange(&handle, &payload)).await;
+    let outcome =
+        tokio::time::timeout(OVERLAY_RUN_LIMIT, overlay_exchange(&handle, &payload)).await;
     handle.shutdown().await;
     let received = outcome.map_err(|_| -> Fail { "the echo did not finish in time".into() })??;
     if received != payload {
@@ -606,14 +613,23 @@ async fn open_echo_stream(d: &mut Dialled) -> Result<EchoSummary, Fail> {
         service: "echo".into(),
         node_id: d.node_id.clone(),
     };
-    write_out(&mut d.socket, &d.keys, d.version, &mut seq, vec![(kind::OPEN, encode(&open)?)]).await?;
+    write_out(
+        &mut d.socket,
+        &d.keys,
+        d.version,
+        &mut seq,
+        vec![(kind::OPEN, encode(&open)?)],
+    )
+    .await?;
     loop {
         let frame = d.inbound.next_frame(&mut d.socket).await?;
         match frame.kind {
             kind::OPEN_OK => break,
             kind::OPEN_ERR => {
                 let e: OpenErr = frame.decode()?;
-                return Err(format!("the peer refused the stream: {}: {}", e.code, e.reason).into());
+                return Err(
+                    format!("the peer refused the stream: {}: {}", e.code, e.reason).into(),
+                );
             }
             kind::CTRL_ACK => {}
             other => return Err(format!("expected OPEN_OK, got kind {other:#04x}").into()),
@@ -686,7 +702,9 @@ async fn open_echo_stream(d: &mut Dialled) -> Result<EchoSummary, Fail> {
                 });
                 if let Some(bytes) = recv.take() {
                     if data.get(got..got + bytes.len()) != Some(bytes.as_slice()) {
-                        return Err(format!("the echo differs from what was sent, at byte {got}").into());
+                        return Err(
+                            format!("the echo differs from what was sent, at byte {got}").into(),
+                        );
                     }
                     got += bytes.len();
                     summary.bytes_in += bytes.len() as u64;

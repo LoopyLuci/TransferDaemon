@@ -29,7 +29,9 @@ fn opt(bytes: Option<&[u8]>) -> String {
 }
 
 fn main() {
-    let path = std::env::args().nth(1).unwrap_or_else(|| "vectors/ratchet.json".into());
+    let path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "vectors/ratchet.json".into());
     let root: [u8; 32] = std::array::from_fn(|i| (i as u8).wrapping_mul(7).wrapping_add(1));
 
     let mut alice = DoubleRatchet::new(&root, true);
@@ -50,8 +52,15 @@ fn main() {
         ));
     }
 
-    let json = format!("{{\n  \"root\": \"{}\",\n  \"messages\": [\n{}\n  ]\n}}\n", hex(&root), entries.join(",\n"));
-    if let Some(dir) = std::path::Path::new(&path).parent().filter(|d| !d.as_os_str().is_empty()) {
+    let json = format!(
+        "{{\n  \"root\": \"{}\",\n  \"messages\": [\n{}\n  ]\n}}\n",
+        hex(&root),
+        entries.join(",\n")
+    );
+    if let Some(dir) = std::path::Path::new(&path)
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+    {
         std::fs::create_dir_all(dir).expect("create the vectors directory");
     }
     std::fs::write(&path, json).expect("write the ratchet vectors");

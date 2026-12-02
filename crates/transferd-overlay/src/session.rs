@@ -994,7 +994,10 @@ impl Session {
                     return;
                 }
                 // The end goes out after the bytes already queued, as an empty FIN frame, unless it went out already.
-                let fin_sent = self.mux.send_side(stream).is_some_and(|send| send.fin_sent());
+                let fin_sent = self
+                    .mux
+                    .send_side(stream)
+                    .is_some_and(|send| send.fin_sent());
                 if !fin_sent {
                     let queue = self.write_queue.entry(stream.0).or_default();
                     if !queue.fin {
@@ -1889,7 +1892,9 @@ impl Session {
     /// an error, unless it was closed cleanly here.
     fn end_of(&mut self, stream: StreamId) -> Option<Result<Option<Vec<u8>>>> {
         let aborted = match self.mux.recv_side(stream) {
-            Some(recv) if recv.finished() && recv.buffered() == 0 => recv.aborted().map(str::to_string),
+            Some(recv) if recv.finished() && recv.buffered() == 0 => {
+                recv.aborted().map(str::to_string)
+            }
             Some(_) => return None,
             None if self.ended_streams.contains(&stream.0) => return Some(Ok(None)),
             None => {
@@ -2080,7 +2085,12 @@ mod tests {
             close: Box::new(|| {}),
         };
         (
-            PipeLink::new(id, RouteKind::Direct, "pipe", end(a_to_b.clone(), b_to_a.clone())),
+            PipeLink::new(
+                id,
+                RouteKind::Direct,
+                "pipe",
+                end(a_to_b.clone(), b_to_a.clone()),
+            ),
             PipeLink::new(id, RouteKind::Direct, "pipe", end(b_to_a, a_to_b)),
         )
     }
@@ -2196,7 +2206,10 @@ mod tests {
             accepted.is_ok_and(|id| id.is_some()),
             "the first open reaches the desktop"
         );
-        assert!(first.await.expect("join").is_ok(), "the first open is accepted");
+        assert!(
+            first.await.expect("join").is_ok(),
+            "the first open is accepted"
+        );
 
         // The old process is gone, so its route carries nothing more. The desktop's session
         // stays up and takes the restarted phone on a new route.
@@ -2221,7 +2234,10 @@ mod tests {
             heard.is_ok_and(|id| id.is_some()),
             "the desktop hears the restarted peer's open"
         );
-        assert!(second.await.expect("join").is_ok(), "the restarted peer's open is accepted");
+        assert!(
+            second.await.expect("join").is_ok(),
+            "the restarted peer's open is accepted"
+        );
     }
 
     /// A route that refuses every frame it is offered, as a route whose queue is full does. It
@@ -2393,7 +2409,11 @@ mod tests {
         })
         .await
         .expect("the transfer finishes");
-        assert_eq!(got.len(), expected.len(), "every byte arrives before the end");
+        assert_eq!(
+            got.len(),
+            expected.len(),
+            "every byte arrives before the end"
+        );
         assert!(got == expected, "and they arrive in order");
     }
 
@@ -2408,7 +2428,10 @@ mod tests {
         });
         let err = outcome.expect_err("a refusal is not the end of the stream");
         assert!(matches!(err, OverlayError::Closed(_)), "got {err:?}");
-        assert!(err.to_string().contains("refused"), "the reason is kept: {err}");
+        assert!(
+            err.to_string().contains("refused"),
+            "the reason is kept: {err}"
+        );
         assert!(phone.recv(stream).await.is_err(), "and it stays an error");
     }
 
@@ -2523,10 +2546,7 @@ mod tests {
         let (desk_events_tx, mut desk_events) = mpsc::unbounded_channel();
         let desk = spawn(
             setup(&desk_id, &phone_id),
-            vec![
-                refusing.clone() as Arc<dyn Link>,
-                working as Arc<dyn Link>,
-            ],
+            vec![refusing.clone() as Arc<dyn Link>, working as Arc<dyn Link>],
             desk_events_tx,
         )
         .await;
