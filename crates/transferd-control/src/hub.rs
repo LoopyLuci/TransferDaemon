@@ -1203,9 +1203,8 @@ pub async fn serve(hub: Shared) -> std::io::Result<SocketAddr> {
     let listener = std::net::TcpListener::bind(hub.cfg.bind)?;
     listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?;
-    let server = axum::Server::from_tcp(listener)
-        .map_err(std::io::Error::other)?
-        .serve(router(hub.clone()).into_make_service());
+    let listener = tokio::net::TcpListener::from_std(listener)?;
+    let server = axum::serve(listener, router(hub.clone()));
     let d = Discovery {
         url: format!("http://{addr}"),
         token: hub.token.clone(),

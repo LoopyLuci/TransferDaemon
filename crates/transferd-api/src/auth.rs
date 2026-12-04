@@ -33,7 +33,7 @@ impl AuthChannel {
 }
 
 impl Service<Request<BoxBody>> for AuthChannel {
-    type Response = Response<tonic::transport::Body>;
+    type Response = Response<BoxBody>;
     type Error = Error;
     type Future =
         Pin<Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>>;
