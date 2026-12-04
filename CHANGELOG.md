@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Security:** upgrade the gRPC stack to tonic 0.12 and the control hub to axum 0.7, removing the vulnerable h2 0.3
+  dependency. The generated `transferd-api` client now uses prost 0.13 and tonic 0.12.
 - **Repository:** the protocol core now lives in the [Transferd](https://github.com/LoopyLuci/Transferd) repository,
   and its files are carried here byte for byte (`core.manifest`, synced with `scripts/sync-core.sh`). The Rust
   workspace moved from `transferdaemon/` to the repository root. The core's conformance tests moved to

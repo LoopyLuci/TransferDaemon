@@ -6,9 +6,10 @@
 //! the same connection (or, for a relay, on a connection it made earlier). That is what makes
 //! the overlay work behind NAT and CGNAT with no firewall change at all.
 //!
-//! Adding a new medium (a serial line, a satellite link, a QUIC transport) means implementing
-//! [`LinkTransport`] and registering it — no wire change, no session change. See
-//! `docs/PROTOCOL.md`.
+//! [`LinkTransport`] and [`LinkRegistry`] define a low-level plug-in seam. They are not currently
+//! injected into [`crate::node::OverlayNode`], whose live route setup uses the built-in TCP and
+//! relay paths. Implementing and registering a transport alone does not make it available to a
+//! running node. See `docs/PROTOCOL.md`.
 
 use async_trait::async_trait;
 use std::collections::VecDeque;

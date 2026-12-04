@@ -17,6 +17,14 @@ The reference implementation is in this repository, under [`crates/`](../crates/
 
 The wire protocol is independent of any user interface and of the TransferDaemon application's control plane (its gRPC API and control hub). The crate names describe this codebase's internal layout. They are informative and may change; the specification is what matters for interoperability.
 
+### Custom-link status
+
+`LinkTransport` and `LinkRegistry` are currently low-level building blocks, not a runtime
+extension point: `OverlayNode` does not accept a registry, and its route setup uses the built-in
+TCP and relay paths. An implementation that needs a new medium must currently integrate it into
+the node's route setup and authenticated handshake; implementing the trait by itself is not
+sufficient.
+
 ## Building a Conforming Node
 
 A minimal conforming node must:

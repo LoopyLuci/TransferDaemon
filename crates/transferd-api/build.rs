@@ -17,6 +17,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "#[derive(serde::Serialize, serde::Deserialize)] #[serde(default)]",
         )
         .enum_attribute(".", "#[derive(serde::Serialize, serde::Deserialize)]")
-        .compile(&["proto/transferd.proto"], &["proto"])?;
+        .compile_protos(&["proto/transferd.proto"], &["proto"])?;
     Ok(())
 }
