@@ -9,3 +9,4 @@ pub mod activity;
 pub mod terminal;
 pub mod daemon;
 pub mod updates;
+pub mod adb;

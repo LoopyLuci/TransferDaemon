@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### ADB: Android devices over USB and Wi-Fi, from the window
+
+See [docs/ADB.md](docs/ADB.md).
+
+- **ADB page.** Lists devices over USB and the network, turns ADB over Wi-Fi on (with a port setting, default 5555) and
+  off (back to USB only), connects and disconnects, and shows a status and a security note. Turning it on is only
+  reported as done after a command has run over the network.
+- **Settings** in `adb.json`: reconnect known devices automatically (on by default), and turn Wi-Fi ADB back on over USB
+  after a reboot (off by default; Android 9 and older forget it on restart).
+- **`transferd-adb`** crate and the `adbctl` command line, sharing one code path with the window. adb is found by itself
+  (settings path, `TRANSFERD_ADB`, beside the app, the Android SDK, `PATH`, winget, Homebrew).
+
 ## 2.4.0 — 2026-11-08
 
 ### Manage the daemon, watch what happens, and update from inside the window

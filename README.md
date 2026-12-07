@@ -182,6 +182,7 @@ Everything is encrypted end-to-end. The daemon runs silently in the background, 
 | `launcher` | Probes daemon liveness, spawns it if absent, then launches the UI |
 | `transferd-tui` | Full terminal UI (ratatui 0.27) — onboarding, chat, contacts, transfers, settings, call overlay |
 | `transferd-tui-video` | Terminal video renderer — Kitty, Sixel, half-block Unicode, ASCII art backends |
+| `transferd-adb` | Android devices over adb: turn ADB over Wi-Fi on and off, connect, auto-reconnect (the window's ADB page, and `adbctl`). See [docs/ADB.md](docs/ADB.md) |
 
 All crates are tested together; the suite currently contains **130+ integration tests** and **22 penetration test scenarios** with zero failures.
 

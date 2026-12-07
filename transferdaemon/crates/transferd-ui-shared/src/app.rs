@@ -214,6 +214,9 @@ impl TransferDaemonApp {
         }
 
         let state = AppState::new(daemon, is_live);
+        // Keeps known Android devices connected over Wi-Fi whichever page is open (desktop only, once per process).
+        #[cfg(not(test))]
+        crate::pages::adb::start_monitor();
 
         // Store the egui context so JNI keyboard threads can request immediate
         // repaints when they push events into INJECTED_EVENTS.

@@ -25,6 +25,7 @@ members = [
     "crates/transferd-dns",
     "crates/transferd-replica",
     "crates/transferd-activity",
+    "crates/transferd-adb",
 ]
 exclude = ["fuzz"]
 resolver = "2"

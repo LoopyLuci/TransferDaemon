@@ -223,7 +223,7 @@ pub fn control_ops() -> Vec<Operation> {
             obj(json!({"wait_s": {"type": "number"}}), &[])),
         ctl("gui.state", "The window: page (onboarding, home, chat, group chat), home tab, open chat, identity, counts, locked?, size", false, false, e.clone()),
         ctl("gui.pages", "The pages and tabs the window has, for gui.navigate", false, false, e.clone()),
-        ctl("gui.navigate", "Go to a page or tab: chats, groups, contacts, transfers, settings, telemetry, connections, home, onboarding", true, false,
+        ctl("gui.navigate", "Go to a page or tab: chats, groups, contacts, transfers, settings, telemetry, connections, adb, home, onboarding", true, false,
             obj(json!({"to": {"type": "string"}}), &["to"])),
         ctl("gui.open_chat", "Open the chat with a contact (by id or name) or a group", true, false,
             obj(json!({"contact": {"type": "string"}, "group": {"type": "string"}}), &[])),

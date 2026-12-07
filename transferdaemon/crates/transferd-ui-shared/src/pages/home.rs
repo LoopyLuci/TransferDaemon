@@ -20,6 +20,8 @@ pub enum Tab {
     Connections,
     Activity,
     Terminal,
+    /// Android devices over USB and Wi-Fi (desktop only: the phone has no adb to run).
+    Adb,
 }
 
 /// Actions available from a contact's overflow menu.
@@ -58,6 +60,7 @@ pub struct HomePage {
     connections: crate::pages::connections::ConnectionsPage,
     activity: crate::pages::activity::ActivityPage,
     terminal: crate::pages::terminal::TerminalPage,
+    adb: crate::pages::adb::AdbPanel,
 }
 
 impl Default for HomePage {
@@ -82,6 +85,7 @@ impl Default for HomePage {
             connections: crate::pages::connections::ConnectionsPage::default(),
             activity: crate::pages::activity::ActivityPage::default(),
             terminal: crate::pages::terminal::TerminalPage::default(),
+            adb: crate::pages::adb::AdbPanel::default(),
         }
     }
 }
@@ -94,8 +98,25 @@ const BAR_MARGIN: f32 = 6.0;
 const MIN_LABELLED_SLOT: f32 = 60.0;
 /// Tabs shown directly in the compact bar. The rest sit behind "More".
 const PRIMARY_TABS: [Tab; 4] = [Tab::Chats, Tab::Groups, Tab::Contacts, Tab::Transfers];
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const MORE_TABS: [Tab; 6] = [Tab::Settings, Tab::Connections, Tab::Telemetry, Tab::Activity, Tab::Terminal, Tab::Adb];
+#[cfg(any(target_os = "android", target_os = "ios"))]
 const MORE_TABS: [Tab; 5] = [Tab::Settings, Tab::Connections, Tab::Telemetry, Tab::Activity, Tab::Terminal];
 /// Every tab, in the order the side rail shows them.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const RAIL_TABS: [Tab; 10] = [
+    Tab::Chats,
+    Tab::Groups,
+    Tab::Contacts,
+    Tab::Transfers,
+    Tab::Settings,
+    Tab::Connections,
+    Tab::Telemetry,
+    Tab::Activity,
+    Tab::Terminal,
+    Tab::Adb,
+];
+#[cfg(any(target_os = "android", target_os = "ios"))]
 const RAIL_TABS: [Tab; 9] = [
     Tab::Chats,
     Tab::Groups,
@@ -120,6 +141,7 @@ fn tab_info(t: Tab) -> (&'static str, &'static str) {
         Tab::Telemetry => ("📊", "Metrics"),
         Tab::Activity => ("📜", "Activity"),
         Tab::Terminal => (">_", "Terminal"),
+        Tab::Adb => ("🔌", "ADB"),
     }
 }
 
@@ -231,7 +253,7 @@ impl HomePage {
         }
 
         // ── Top bar (title) ───────────────────────────────────────────────────
-        if !matches!(self.tab, Tab::Settings | Tab::Telemetry | Tab::Activity | Tab::Terminal) {
+        if !matches!(self.tab, Tab::Settings | Tab::Telemetry | Tab::Activity | Tab::Terminal | Tab::Adb) {
             egui::TopBottomPanel::top("home_top_bar")
                 .frame(
                     egui::Frame::none()
@@ -347,6 +369,13 @@ impl HomePage {
                     .frame(egui::Frame::none().fill(tokens.palette.bg_primary))
                     .show(ctx, |ui| {
                         self.terminal.show(ui);
+                    });
+            }
+            Tab::Adb => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::none().fill(tokens.palette.bg_primary).inner_margin(egui::Margin::symmetric(16.0, 0.0)))
+                    .show(ctx, |ui| {
+                        self.adb.show(ui);
                     });
             }
         }
@@ -1003,6 +1032,21 @@ fn format_time(ts: u64) -> String {
 mod tests {
     use super::*;
 
+    // The ADB tab is desktop only, like the adb program it drives.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    const ALL_TABS: [Tab; 10] = [
+        Tab::Chats,
+        Tab::Groups,
+        Tab::Contacts,
+        Tab::Transfers,
+        Tab::Settings,
+        Tab::Connections,
+        Tab::Telemetry,
+        Tab::Activity,
+        Tab::Terminal,
+        Tab::Adb,
+    ];
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     const ALL_TABS: [Tab; 9] = [
         Tab::Chats,
         Tab::Groups,
