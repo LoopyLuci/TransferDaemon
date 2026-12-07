@@ -1,0 +1,80 @@
+# AutoRunners smoke test. Lives ONLY on the autorunners/smoke branch; never merged to main.
+# Each job targets one AutoRunners runner by name while it is in probe mode (labels: autorunners-probe + its name,
+# no default labels), so no real TransferDaemon job can land on a runner that has not been verified yet.
+name: autorunners-smoke
+on:
+  push:
+    branches: ['autorunners/smoke']
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+jobs:
+  linux:
+    if: ${{ !contains(github.event.head_commit.message, '[recovery-test]') }}
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4] } }
+    runs-on: [autorunners-probe, 'ar-shivati-td-linux-${{ matrix.n }}']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with: { toolchain: stable, cache: false }
+      - name: environment (threads, affinity, cache, bash)
+        shell: bash
+        run: |
+          echo "slot=$AUTORUNNERS_SLOT cpus=$AUTORUNNERS_CPUS CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS RUST_TEST_THREADS=$RUST_TEST_THREADS MAKEFLAGS=$MAKEFLAGS"
+          echo "bash=$BASH $BASH_VERSION"; taskset -p $$; nproc
+          echo "RUSTC_WRAPPER=$RUSTC_WRAPPER"; "$RUSTC_WRAPPER" --version
+          cat /proc/self/cgroup; cat /sys/fs/cgroup/system.slice/$AUTORUNNERS_SLOT.scope/memory.max 2>/dev/null || true
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libappindicator3-dev libglib2.0-dev libasound2-dev libpulse-dev libxdo-dev libv4l-dev
+      - name: real build (the core workflow's Linux build command)
+        run: cargo build --release -p relayd -p transferd-relay -p transferd-cat
+      - name: compiler cache stats
+        shell: bash
+        run: '"$RUSTC_WRAPPER" --show-stats'
+  windows:
+    if: ${{ !contains(github.event.head_commit.message, '[recovery-test]') }}
+    strategy: { fail-fast: false, matrix: { n: [1, 2] } }
+    runs-on: [autorunners-probe, 'ar-shivati-td-win-${{ matrix.n }}']
+    steps:
+      - uses: actions/checkout@v4
+      # These two actions run `shell: bash` steps: tonight they hit WSL's bash and failed.
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with: { toolchain: stable-x86_64-pc-windows-msvc, cache: false }
+      - name: bash is Git Bash and runs scripts by Windows path
+        shell: bash
+        run: |
+          echo "bash=$BASH $BASH_VERSION script=$0"; command -v bash
+          case "$BASH" in *Git*|/usr/bin/bash) echo OK;; *) echo "WRONG BASH"; exit 1;; esac
+          echo "slot=$AUTORUNNERS_SLOT cpus=$AUTORUNNERS_CPUS CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS NUMBER_OF_PROCESSORS=$NUMBER_OF_PROCESSORS"
+      - name: affinity as seen by a job process
+        shell: pwsh
+        run: |
+          $p = Get-Process -Id $PID
+          "ProcessorAffinity = 0x{0:X}  ({1} CPUs)" -f [int64]$p.ProcessorAffinity, ([Convert]::ToString([int64]$p.ProcessorAffinity, 2).ToCharArray() | ? { $_ -eq '1' }).Count
+          "PriorityClass = $($p.PriorityClass)"
+          & $env:RUSTC_WRAPPER --version
+      - name: real build (the core workflow's Windows build command)
+        run: cargo build --release -p relayd -p transferd-relay -p transferd-cat
+      - name: compiler cache stats
+        shell: pwsh
+        run: '& $env:RUSTC_WRAPPER --show-stats'
+  # Recovery test (commit message contains [recovery-test]): one job fails like an infrastructure failure on its
+  # first attempt only, one fails like a real test failure every time. AutoRunners must re-run only the first.
+  infra-sim:
+    if: ${{ contains(github.event.head_commit.message, '[recovery-test]') }}
+    runs-on: [autorunners-probe, ar-shivati-td-linux-1]
+    steps:
+      - shell: bash
+        run: |
+          echo "run_attempt=${{ github.run_attempt }}"
+          if [ "${{ github.run_attempt }}" = "1" ]; then echo "AUTORUNNERS-SIMULATED-INFRA-FAILURE (first attempt only)"; exit 1; fi
+          echo "second attempt passes"
+  real-fail:
+    if: ${{ contains(github.event.head_commit.message, '[recovery-test]') }}
+    runs-on: [autorunners-probe, ar-shivati-td-linux-2]
+    steps:
+      - shell: bash
+        run: |
+          echo "test result: FAILED. 41 passed; 1 failed"
+          exit 1
