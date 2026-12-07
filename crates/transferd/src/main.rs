@@ -1,3 +1,5 @@
+// The daemon runs in the background: started from a shortcut or by the window it must not open a console window.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 //! TransferDaemon daemon binary.
 //!
 //! Starts all seven gRPC services on `[::1]:50051` (override with `TRANSFERD_ADDR`),
@@ -7,13 +9,34 @@
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Warnings and errors to stderr; RUST_LOG for more (e.g. RUST_LOG=transferd_overlay=debug).
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+    // The activity log takes every warning and error from every crate, and the daemon's own debug and info, whatever
+    // RUST_LOG says: it is the record the windows show, and the one to read when something went wrong.
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
+    use tracing_subscriber::Layer as _;
+    let console_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
+    let _ = tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(std::io::stderr)
+                .with_filter(console_filter),
         )
-        .with_writer(std::io::stderr)
+        .with(transferd_activity::ActivityLayer)
         .try_init();
+    transferd_activity::install_panic_hook();
+    if let Err(e) = transferd_activity::open(&transferd_control::client::data_dir()) {
+        tracing::warn!("[activity] could not keep the activity log in its folder: {e}");
+    }
+    transferd_activity::record(
+        transferd_activity::Level::Info,
+        "system",
+        "daemon",
+        format!("daemon {} starting", env!("CARGO_PKG_VERSION")),
+        &[],
+    );
+    // Under the manual policy (the default) this makes no request on its own; see update.rs.
+    transferd_lib::update::start_background();
     let raw = std::env::var("TRANSFERD_ADDR").unwrap_or_else(|_| "127.0.0.1:50051".into());
     // Strip any scheme prefix (http:// or https://) — tonic serve() needs a bare SocketAddr.
     let addr_str = raw
@@ -82,6 +105,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    // Settings from config.json, applied while the daemon runs, and the snapshots of the encrypted
+    // store they schedule. Taking and listing snapshots, and reading the settings in effect, go on
+    // the hub as operations.
+    let data_dir = transferd_control::client::data_dir();
+    match transferd_store::default_store_path() {
+        Ok(store) => {
+            let root = transferd_lib::runtime_config::snapshot_root(&data_dir);
+            let settings = transferd_lib::runtime_config::spawn_watcher(data_dir.clone());
+            transferd_lib::runtime_config::spawn_snapshots(
+                store.clone(),
+                root.clone(),
+                settings.clone(),
+            );
+            if let Some(hub) = &hub {
+                let config_file = data_dir.join(transferd_lib::runtime_config::FILE_NAME);
+                let ops = transferd_lib::snapshot_ops::Ops::new(store, root, config_file, settings);
+                transferd_lib::snapshot_ops::register(hub, ops);
+            }
+        }
+        Err(e) => tracing::warn!("[snapshots] no store path ({e}); snapshots are off"),
+    }
+
     // The overlay: paired devices reach each other's services with no inbound port anywhere
     // (TRANSFERD_OVERLAY=off leaves it out). Its operations live on the control hub.
     // On a runtime worker: the node's post-quantum key derivation needs more stack than the main
@@ -147,13 +192,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let facts = control_facts.clone();
         let tcp_port = addr.port() + 1;
         let bind_host = std::env::var("TRANSFERD_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
-        let bind_addr: std::net::SocketAddr = match format!("{bind_host}:{tcp_port}").parse() {
-            Ok(a) => a,
-            Err(e) => {
-                tracing::error!("[transport] invalid peer bind address: {e}");
-                return Ok(());
-            }
-        };
+        // A bad TRANSFERD_BIND_ADDR must not stop the daemon: it keeps running (and can still be driven and reached
+        // by relay) with the peer listener off, and says so in the log.
+        match format!("{bind_host}:{tcp_port}").parse::<std::net::SocketAddr>() {
+            Err(e) => tracing::error!(
+                "[transport] invalid peer bind address {bind_host:?}: {e}; direct peers are off"
+            ),
+            Ok(bind_addr) => spawn_peer_listener(state_clone, facts, bind_addr, bind_host),
+        }
+    }
+
+    fn spawn_peer_listener(
+        state_clone: std::sync::Arc<parking_lot::Mutex<transferd_lib::DaemonState>>,
+        facts: std::sync::Arc<std::sync::Mutex<serde_json::Map<String, serde_json::Value>>>,
+        bind_addr: std::net::SocketAddr,
+        bind_host: String,
+    ) {
         tokio::spawn(async move {
             match transferd_lib::transport::spawn_inbound_listener(state_clone.clone(), bind_addr)
                 .await

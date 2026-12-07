@@ -21,11 +21,15 @@ pub struct SettingsPage {
     /// Pending app-lock action: `Some(Some(hash))` sets the PIN,
     /// `Some(None)` clears it. Drained by the home page.
     pending_pin: Option<Option<String>>,
-    /// Last manual update-check result.
-    update_status: Option<crate::types::UpdateStatus>,
+    /// The daemon's own controls: start, stop, restart, and its settings file.
+    daemon: crate::pages::daemon::DaemonPanel,
+    /// The update policy, the installed and latest versions, and the Android app.
+    updates: crate::pages::updates::UpdatesPanel,
     relay_status: String,
     relay_bandwidth_input: String,
     relay_settings_loaded: bool,
+    /// Addresses other machines can reach this device at (`ip:port`), from the daemon.
+    direct_addresses: String,
 }
 
 impl SettingsPage {
@@ -242,6 +246,33 @@ impl SettingsPage {
             self.section_header(ui, "Network", &tokens);
 
             design::card_frame(&tokens).show(ui, |ui| {
+                // The address a contact on another machine adds this device by.
+                ui.label(
+                    RichText::new("Direct address (the contact adds this device by it)")
+                        .size(12.0)
+                        .color(tokens.palette.text_secondary),
+                );
+                if self.direct_addresses.is_empty() {
+                    ui.label(
+                        RichText::new("Not listening for direct peers yet.")
+                            .size(12.0)
+                            .color(tokens.palette.warning),
+                    );
+                } else if self.direct_addresses.starts_with("127.") || self.direct_addresses.starts_with("[::1]") {
+                    ui.label(
+                        RichText::new(format!("{} — this computer only. To reach it from another machine, start the daemon with TRANSFERD_BIND_ADDR=0.0.0.0.", self.direct_addresses))
+                            .size(12.0)
+                            .color(tokens.palette.warning),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(&self.direct_addresses)
+                            .monospace()
+                            .size(12.0)
+                            .color(tokens.palette.text_primary),
+                    );
+                }
+                ui.add_space(tokens.spacing.sm);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("Relay lanes:")
@@ -257,10 +288,16 @@ impl SettingsPage {
                         RichText::new("Daemon:")
                             .color(tokens.palette.text_secondary),
                     );
-                    if state.daemon_is_live {
+                    if state.daemon_is_live && state.daemon_reachable {
                         ui.label(
                             RichText::new("gRPC (live)")
                                 .color(tokens.palette.success)
+                                .size(12.0),
+                        );
+                    } else if state.daemon_is_live {
+                        ui.label(
+                            RichText::new("not running (reconnecting…)")
+                                .color(tokens.palette.warning)
                                 .size(12.0),
                         );
                     } else {
@@ -287,6 +324,9 @@ impl SettingsPage {
                 self.relay_status = rt
                     .block_on(state.daemon.get_setting("relay.status"))
                     .unwrap_or_else(|| "stopped".into());
+                self.direct_addresses = rt
+                    .block_on(state.daemon.get_setting("net.addresses"))
+                    .unwrap_or_default();
             }
 
             ui.add_space(tokens.spacing.sm);
@@ -331,7 +371,7 @@ impl SettingsPage {
                     input_frame.show(ui, |ui| {
                         let response = ui.add(
                             egui::TextEdit::singleline(&mut self.relay_bandwidth_input)
-                                .desired_width(80.0)
+                                .desired_width(ui.available_width().min(80.0))
                                 .margin(Vec2::new(8.0, 6.0)),
                         );
                         if response.lost_focus() {
@@ -572,7 +612,7 @@ impl SettingsPage {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.pin_input)
                                 .password(true)
-                                .desired_width(140.0),
+                                .desired_width(ui.available_width().min(140.0)),
                         );
                     });
                     ui.add_space(tokens.spacing.xxs);
@@ -585,7 +625,7 @@ impl SettingsPage {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.pin_input2)
                                 .password(true)
-                                .desired_width(140.0),
+                                .desired_width(ui.available_width().min(140.0)),
                         );
                     });
                     ui.add_space(tokens.spacing.xxs);
@@ -623,88 +663,14 @@ impl SettingsPage {
 
             ui.add_space(tokens.spacing.sm);
 
-            // ── Updates (manual, opt-in) ───────────────────────────────────────
-            self.section_header(ui, "Updates", &tokens);
-            design::card_frame(&tokens).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Check for updates manually — TransferDaemon never phones home automatically.")
-                            .size(12.0)
-                            .color(tokens.palette.text_disabled),
-                    );
-                });
-                ui.add_space(tokens.spacing.xs);
-                if ui
-                        .add_sized(
-                            [180.0, 34.0],
-                            egui::Button::new(
-                                RichText::new("Check for updates")
-                                    .color(tokens.palette.text_inverse),
-                            )
-                            .fill(tokens.palette.accent)
-                            .rounding(tokens.spacing.button_rounding),
-                        )
-                        .clicked()
-                    {
-                        let rt = tokio::runtime::Handle::current();
-                        let status = rt.block_on(state.daemon.check_for_updates());
-                        self.update_status = Some(status);
-                    }
-                if let Some(u) = &self.update_status {
-                    ui.add_space(tokens.spacing.xs);
-                    if !u.current_version.is_empty() {
-                        ui.label(
-                            RichText::new(format!("Current version: {}", u.current_version))
-                                .size(12.0)
-                                .color(tokens.palette.text_secondary),
-                        );
-                    }
-                    if u.has_update {
-                        ui.label(
-                            RichText::new(format!("Update available: {}", u.new_version))
-                                .size(13.0)
-                                .strong()
-                                .color(tokens.palette.accent),
-                        );
-                        if !u.release_notes.is_empty() {
-                            ui.add_space(tokens.spacing.xxs);
-                            ui.label(
-                                RichText::new(&u.release_notes)
-                                    .size(11.0)
-                                    .color(tokens.palette.text_disabled),
-                            );
-                        }
-                        ui.add_space(tokens.spacing.xs);
-                        if ui
-                            .add_sized(
-                                [180.0, 34.0],
-                                egui::Button::new(
-                                    RichText::new("Download & install")
-                                        .color(tokens.palette.text_inverse),
-                                )
-                                .fill(tokens.palette.accent)
-                                .rounding(tokens.spacing.button_rounding),
-                            )
-                            .clicked()
-                        {
-                            let rt = tokio::runtime::Handle::current();
-                            let _ = rt.block_on(state.daemon.apply_update());
-                        }
-                    } else if !u.error.is_empty() {
-                        ui.label(
-                            RichText::new(format!("Update check failed: {}", u.error))
-                                .size(12.0)
-                                .color(tokens.palette.error),
-                        );
-                    } else {
-                        ui.label(
-                            RichText::new("You're up to date.")
-                                .size(12.0)
-                                .color(tokens.palette.success),
-                        );
-                    }
-                }
-            });
+            // ── Daemon ────────────────────────────────────────────────────────
+            self.section_header(ui, "Daemon", &tokens);
+            self.daemon.show(ui, &tokens);
+            ui.add_space(tokens.spacing.sm);
+
+            // ── Updates and the Android app ───────────────────────────────────
+            self.section_header(ui, "Updates and app", &tokens);
+            self.updates.show(ui, &tokens);
 
             ui.add_space(tokens.spacing.xl);
         });

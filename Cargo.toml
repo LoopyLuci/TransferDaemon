@@ -25,6 +25,7 @@ members = [
     "crates/transferd-dns",
     "crates/transferd-replica",
     "crates/transferd-conformance",
+    "crates/transferd-activity",
 ]
 # The fuzz targets are separate cargo-fuzz projects: fuzz/ (core) and fuzz-app/ (daemon).
 exclude = ["fuzz", "fuzz-app"]

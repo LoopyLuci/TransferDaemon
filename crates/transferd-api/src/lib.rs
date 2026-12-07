@@ -82,7 +82,7 @@ pub use proto::update_service_client::UpdateServiceClient;
 pub use proto::update_service_server::{UpdateService, UpdateServiceServer};
 
 // Connection types.
-pub use proto::UpdateReply;
+pub use proto::{ApkReply, UpdatePolicyRequest, UpdateReply};
 pub use proto::{Connection, ConnectionList, ConnectionStatusMsg, SetConnectionPolicyRequest};
 
 // Group types.

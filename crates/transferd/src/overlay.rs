@@ -205,4 +205,22 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// A node key the October 2.3 daemon sealed (`TDK2` + DPAPI, hex seed inside) opens to the same node id.
+    #[cfg(windows)]
+    #[test]
+    fn a_node_key_sealed_by_the_october_daemon_keeps_its_node_id() {
+        use crate::key_protect::{write_sealed, DpapiProtector};
+        let dir = std::env::temp_dir().join(format!("td-overlay-tdk2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("node.key");
+        let seed = [7u8; 64];
+        write_sealed(&path, hex::encode(seed).as_bytes(), &DpapiProtector).expect("seal");
+        let identity = load_or_create_identity(&path, "a").expect("opened");
+        assert_eq!(
+            identity.node_id(),
+            NodeIdentity::from_seed(&seed, "a").node_id()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
