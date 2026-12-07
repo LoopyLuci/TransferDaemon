@@ -4,6 +4,7 @@ pub mod backup;
 pub mod connections;
 pub mod grpc;
 pub mod handshake_manager;
+pub mod key_protect;
 pub mod limits;
 pub mod mesh;
 pub mod message_crypto;

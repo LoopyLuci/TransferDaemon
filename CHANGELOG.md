@@ -17,6 +17,13 @@
   dropped. Each session now starts its frame numbers at a random point. Its stream ids start at a random point too, so
   a restarted peer's first stream is not taken for resends of the old process's data. This makes the first share
   listing after an Android app restart work without restarting the desktop daemon.
+- **Fix:** a daemon from this line keeps the identity, contacts and overlay node id of a machine that ran the
+  October 2.3 daemon. That daemon sealed `user_data.phrase` and `overlay/node.key` in the `TDK2` format (a header
+  naming the protector, then a TPM- or DPAPI-sealed blob; DPAPI with app entropy), which this line could not open,
+  so it started with no identity. The `TDK2` reader and writer (`crates/transferd/src/key_protect.rs`) now back the
+  phrase cache. `TDK2` files are read as they are; `TDP1` and plain caches are read and rewritten as `TDK2`. A
+  sealed key is never rewritten with a weaker protector.
+
 ## 2.4.0 — 2026-11-08
 
 ### Manage the daemon, watch what happens, and update from inside the window
