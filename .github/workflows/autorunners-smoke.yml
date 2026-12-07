@@ -11,7 +11,7 @@ env:
 jobs:
   linux:
     if: ${{ !contains(github.event.head_commit.message, '[recovery-test]') }}
-    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4] } }
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3] } }
     runs-on: [autorunners-probe, 'ar-shivati-td-linux-${{ matrix.n }}']
     steps:
       - uses: actions/checkout@v4
