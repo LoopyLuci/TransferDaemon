@@ -1,7 +1,11 @@
+pub mod activity;
 pub mod chat;
 pub mod connections;
+pub mod daemon;
 pub mod groups;
 pub mod home;
 pub mod onboarding;
 pub mod settings;
 pub mod telemetry;
+pub mod terminal;
+pub mod updates;

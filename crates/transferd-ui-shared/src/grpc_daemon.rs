@@ -18,22 +18,28 @@ use transferd_api::{
 
 #[derive(Clone)]
 pub struct GrpcDaemon {
-    channel: AuthChannel,
+    /// The raw channel. The token is attached per call, so every call presents the token the daemon has now.
+    channel: Channel,
+}
+
+/// The auth token a call presents: `TRANSFERD_TOKEN`, else the daemon's token file, read at call time. The daemon
+/// issues a new token each time it starts, so a token read once stops working after a restart.
+fn current_token() -> String {
+    resolve_token().unwrap_or_default()
 }
 
 impl GrpcDaemon {
+    /// Connect now, or fail.
     pub async fn connect(addr: &str) -> Result<Self, DaemonError> {
         let channel = Channel::from_shared(addr.to_owned())
             .map_err(|e| DaemonError::NotReachable(e.to_string()))?
             .connect()
             .await
             .map_err(|e| DaemonError::NotReachable(e.to_string()))?;
-        let token = resolve_token().unwrap_or_default();
-        Ok(Self {
-            channel: AuthChannel::new(channel, &token),
-        })
+        Ok(Self { channel })
     }
 
+    /// Connect now, if the daemon is reachable.
     pub async fn try_connect(addr: &str) -> Option<Self> {
         let channel = Channel::from_shared(addr.to_owned())
             .ok()?
@@ -41,35 +47,46 @@ impl GrpcDaemon {
             .connect()
             .await
             .ok()?;
-        let token = resolve_token().unwrap_or_default();
-        Some(Self {
-            channel: AuthChannel::new(channel, &token),
-        })
+        Some(Self { channel })
+    }
+
+    /// A handle that does not need the daemon to be running yet. It connects on the first call and reconnects after
+    /// the daemon restarts. Calls made while the daemon is down fail (the lists come back empty) until it is up.
+    pub fn lazy(addr: &str) -> Result<Self, DaemonError> {
+        let channel = Channel::from_shared(addr.to_owned())
+            .map_err(|e| DaemonError::NotReachable(e.to_string()))?
+            .connect_timeout(std::time::Duration::from_secs(2))
+            .connect_lazy();
+        Ok(Self { channel })
+    }
+
+    fn authed(&self) -> AuthChannel {
+        AuthChannel::new(self.channel.clone(), &current_token())
     }
 
     fn account(&self) -> AccountServiceClient<AuthChannel> {
-        AccountServiceClient::new(self.channel.clone())
+        AccountServiceClient::new(self.authed())
     }
     fn friends(&self) -> FriendServiceClient<AuthChannel> {
-        FriendServiceClient::new(self.channel.clone())
+        FriendServiceClient::new(self.authed())
     }
     fn messages(&self) -> MessageServiceClient<AuthChannel> {
-        MessageServiceClient::new(self.channel.clone())
+        MessageServiceClient::new(self.authed())
     }
     fn transfers(&self) -> TransferServiceClient<AuthChannel> {
-        TransferServiceClient::new(self.channel.clone())
+        TransferServiceClient::new(self.authed())
     }
     fn settings(&self) -> SettingsServiceClient<AuthChannel> {
-        SettingsServiceClient::new(self.channel.clone())
+        SettingsServiceClient::new(self.authed())
     }
     fn groups(&self) -> GroupServiceClient<AuthChannel> {
-        GroupServiceClient::new(self.channel.clone())
+        GroupServiceClient::new(self.authed())
     }
     fn connections(&self) -> ConnectionServiceClient<AuthChannel> {
-        ConnectionServiceClient::new(self.channel.clone())
+        ConnectionServiceClient::new(self.authed())
     }
     fn updates(&self) -> UpdateServiceClient<AuthChannel> {
-        UpdateServiceClient::new(self.channel.clone())
+        UpdateServiceClient::new(self.authed())
     }
 }
 
@@ -406,6 +423,11 @@ impl DaemonApi for GrpcDaemon {
 
     async fn send_file(&self, contact_id: &str, path: String) -> Result<Message, DaemonError> {
         let p = std::path::Path::new(&path);
+        if p.is_dir() {
+            return Err(DaemonError::InvalidInput(format!(
+                "'{path}' is a folder. Folders cannot be sent yet: choose the files inside it, or zip the folder first."
+            )));
+        }
         let file_name = p
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -432,7 +454,12 @@ impl DaemonApi for GrpcDaemon {
             })
             .await
             .map(|r| proto_to_message(r.into_inner()))
-            .map_err(|e| DaemonError::NotReachable(e.to_string()))
+            // Only a dropped connection means the daemon is unreachable; a refusal (not found, no access, too big)
+            // is the daemon's answer and its message is shown as it is.
+            .map_err(|e| match e.code() {
+                tonic::Code::Unavailable => DaemonError::NotReachable(e.to_string()),
+                _ => DaemonError::InvalidInput(e.message().to_owned()),
+            })
     }
 
     async fn cancel_transfer(&self, transfer_id: &str) -> Result<(), DaemonError> {
@@ -477,6 +504,10 @@ impl DaemonApi for GrpcDaemon {
         } else {
             Some(reply.hex)
         }
+    }
+
+    async fn is_reachable(&self) -> bool {
+        self.account().get_identity(Empty {}).await.is_ok()
     }
 
     async fn get_setting(&self, key: &str) -> Option<String> {

@@ -40,6 +40,8 @@ pub struct AppState {
     pub page: Page,
     pub daemon: Arc<dyn DaemonApi>,
     pub daemon_is_live: bool,
+    /// Whether the daemon answered its last check. A window started before its daemon shows this until it connects.
+    pub daemon_reachable: bool,
     /// gRPC endpoint address used for the telemetry stream (e.g. "http://127.0.0.1:50051").
     /// `None` when running against a mock daemon.
     pub daemon_addr: Option<String>,
@@ -76,6 +78,7 @@ impl AppState {
             page: Page::Onboarding,
             daemon,
             daemon_is_live,
+            daemon_reachable: daemon_is_live,
             daemon_addr: None,
             identity: None,
             recovery_phrase: None,
@@ -132,6 +135,9 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 
 static REFRESH_RESULT: std::sync::Mutex<Option<LoadResult>> = std::sync::Mutex::new(None);
 
+/// Whether the daemon answered the last background refresh (read on the UI thread each frame).
+static DAEMON_REACHABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 pub struct TransferDaemonApp {
     pub state: AppState,
     onboarding: OnboardingPage,
@@ -157,6 +163,8 @@ pub struct TransferDaemonApp {
     keyboard_was_wanted: bool,
     /// Toast notification manager.
     pub toasts: ToastManager,
+    /// Watches the daemon's update state, and prompts when a release is found, downloaded or installed.
+    update_watch: crate::pages::updates::UpdateWatch,
     /// Last frame time for animation updates.
     last_frame_time: Instant,
     /// Base pixels-per-point (platform density) before user scaling. Captured
@@ -233,6 +241,7 @@ impl TransferDaemonApp {
             #[cfg(target_os = "android")]
             keyboard_was_wanted: false,
             toasts: ToastManager::new(),
+            update_watch: crate::pages::updates::UpdateWatch::default(),
             last_frame_time: Instant::now(),
             base_pixels_per_point: 0.0,
             tray_tx: None,
@@ -260,6 +269,8 @@ impl TransferDaemonApp {
         let d = Arc::clone(&self.state.daemon);
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
+                let reachable = d.is_reachable().await;
+                DAEMON_REACHABLE.store(reachable, std::sync::atomic::Ordering::Relaxed);
                 let contacts = d.get_contacts().await;
                 let transfers = d.get_transfers().await;
                 let identity = d.get_identity().await;
@@ -476,6 +487,15 @@ impl TransferDaemonApp {
 
 impl eframe::App for TransferDaemonApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        // Prompts for updates: an in-app toast, and a desktop notification where the platform has one.
+        for (title, detail) in self.update_watch.poll(ctx) {
+            self.toasts.info(format!("{title}. {detail}"));
+            crate::notifications::send_notification(
+                &title,
+                &detail,
+                crate::notifications::NotificationLevel::Info,
+            );
+        }
         // ── Handle system tray events (ShowWindow, Quit) ─────────────────────
         self.handle_tray_events(ctx);
 
@@ -798,6 +818,12 @@ impl eframe::App for TransferDaemonApp {
                     self.state.identity = identity;
                     self.save_identity_to_db();
                     self.save_recovery_phrase_to_db();
+                    // The window may have opened before its daemon was up, on the welcome screen. Once the daemon has
+                    // an identity, go to the app, unless the user is partway through creating one (the phrase must be
+                    // shown first).
+                    if self.state.page == Page::Onboarding && !self.onboarding.in_flow() {
+                        self.state.page = Page::Home;
+                    }
                 }
                 self.save_contacts_to_db();
                 self.state.rebuild_conversations();
@@ -808,7 +834,9 @@ impl eframe::App for TransferDaemonApp {
         }
 
         // ── Schedule next background refresh ──────────────────────────────────
-        if self.last_refresh.elapsed() > REFRESH_INTERVAL && self.state.page != Page::Onboarding {
+        // Refreshing continues on the welcome screen too: that is how a daemon started after the window is noticed.
+        self.state.daemon_reachable = DAEMON_REACHABLE.load(std::sync::atomic::Ordering::Relaxed);
+        if self.last_refresh.elapsed() > REFRESH_INTERVAL {
             self.last_refresh = Instant::now();
             self.spawn_refresh();
         }
@@ -818,6 +846,22 @@ impl eframe::App for TransferDaemonApp {
 
         // ── Page routing ───────────────────────────────────────────────────────
         let tokens = DesignTokens::current();
+
+        // ── Daemon status ─────────────────────────────────────────────────────
+        if self.state.daemon_is_live
+            && !self.state.daemon_reachable
+            && self.state.page != Page::Onboarding
+        {
+            egui::TopBottomPanel::top("daemon_offline_banner")
+                .frame(egui::Frame::none().fill(tokens.palette.surface).inner_margin(egui::Margin::symmetric(12.0, 6.0)))
+                .show(ctx, |ui| {
+                    ui.label(
+                        egui::RichText::new("TransferDaemon is not running. Messages wait until it is started; this window reconnects by itself.")
+                            .color(tokens.palette.warning)
+                            .size(12.0),
+                    );
+                });
+        }
 
         // ── App lock ──────────────────────────────────────────────────────────
         if self.state.locked {
@@ -842,7 +886,7 @@ impl eframe::App for TransferDaemonApp {
                             egui::TextEdit::singleline(&mut self.state.lock_input)
                                 .password(true)
                                 .hint_text("Enter PIN…")
-                                .desired_width(220.0),
+                                .desired_width(ui.available_width().min(220.0)),
                         );
                         resp.request_focus();
                         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));

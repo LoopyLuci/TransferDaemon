@@ -12,6 +12,7 @@ use transferd_api::{
     // Account
     AccountService,
     AddContactRequest,
+    ApkReply,
     AteLaneMsg,
     BlockContactRequest,
     CallAcceptRequest,
@@ -67,6 +68,7 @@ use transferd_api::{
     TransferReply,
     // Transfers
     TransferService,
+    UpdatePolicyRequest,
     UpdateReply,
     UpdateService,
     UpdateServiceServer,
@@ -237,7 +239,12 @@ pub async fn ensure_contact_session(
             if !fingerprint_ok {
                 return false;
             }
-            transport.lock().await.insert_session(contact_id, s);
+            // Two sends to a contact with no session can both connect. The first session to be stored is kept: the
+            // other one would replace it and strand whatever was already queued or in flight on it.
+            let mut pm = transport.lock().await;
+            if !pm.has_session(contact_id) {
+                pm.insert_session(contact_id, s);
+            }
             true
         }
         Err(e) => {
@@ -886,58 +893,119 @@ impl MessageService for MessageServiceImpl {
 }
 
 // ---------------------------------------------------------------------------
-// UpdateServiceImpl (manual, opt-in — never runs in the background)
+// UpdateServiceImpl (the saved policy decides what runs in the background; see update.rs)
 // ---------------------------------------------------------------------------
 
 pub struct UpdateServiceImpl;
 
+/// What a window shows: this build's version, the newest release next to it, and the state of any download.
+fn update_reply(snap: &crate::update::Snapshot, error: String) -> UpdateReply {
+    let has_update = crate::update::update_available(snap);
+    UpdateReply {
+        current_version: crate::update::CURRENT_VERSION.to_string(),
+        has_update,
+        new_version: if has_update {
+            snap.latest_version.clone()
+        } else {
+            String::new()
+        },
+        release_notes: snap.release_notes.clone(),
+        download_url: snap.release_url.clone(),
+        error: if error.is_empty() {
+            snap.error.clone()
+        } else {
+            error
+        },
+        latest_version: snap.latest_version.clone(),
+        published_at: snap.published_at.clone(),
+        policy: snap.policy.as_str().to_string(),
+        staged_version: snap.staged_version.clone(),
+        restart_required: snap.restart_required,
+        asset_name: snap.asset_name.clone(),
+        asset_size: snap.asset_size,
+        checked_at: snap.checked_at,
+    }
+}
+
+/// Run a step that may use the network or the disk, and answer with the update state. A failure is reported in the
+/// reply's `error` (the window shows it next to the versions) rather than as a gRPC error.
+async fn update_step(
+    step: impl FnOnce() -> Result<crate::update::Snapshot, String> + Send + 'static,
+) -> Response<UpdateReply> {
+    let outcome = match tokio::task::spawn_blocking(step).await {
+        Ok(outcome) => outcome,
+        Err(e) => Err(format!("update task stopped: {e}")),
+    };
+    let reply = match outcome {
+        Ok(snap) => update_reply(&snap, String::new()),
+        Err(e) => update_reply(&crate::update::snapshot(), e),
+    };
+    Response::new(reply)
+}
+
+fn apk_reply(info: crate::update::ApkInfo) -> ApkReply {
+    ApkReply {
+        version: info.version,
+        asset_name: info.asset_name,
+        size: info.size,
+        url: info.url,
+        sha256: info.sha256,
+        saved_path: info.saved_path,
+    }
+}
+
 #[tonic::async_trait]
 impl UpdateService for UpdateServiceImpl {
     async fn check_for_updates(&self, _: Request<Empty>) -> Result<Response<UpdateReply>, Status> {
-        use crate::update::{UpdateCheckResult, CURRENT_VERSION};
-        match crate::update::check_for_updates().await {
-            UpdateCheckResult::UpToDate => Ok(Response::new(UpdateReply {
-                current_version: CURRENT_VERSION.to_string(),
-                has_update: false,
-                new_version: String::new(),
-                release_notes: String::new(),
-                download_url: String::new(),
-                error: String::new(),
-            })),
-            UpdateCheckResult::UpdateAvailable(info) => Ok(Response::new(UpdateReply {
-                current_version: CURRENT_VERSION.to_string(),
-                has_update: true,
-                new_version: info.version,
-                release_notes: info.release_notes,
-                download_url: info.download_url,
-                error: String::new(),
-            })),
-            UpdateCheckResult::Error(e) => Ok(Response::new(UpdateReply {
-                current_version: CURRENT_VERSION.to_string(),
-                has_update: false,
-                new_version: String::new(),
-                release_notes: String::new(),
-                download_url: String::new(),
-                error: e,
-            })),
-        }
+        Ok(update_step(crate::update::check_now).await)
+    }
+
+    async fn get_update_state(&self, _: Request<Empty>) -> Result<Response<UpdateReply>, Status> {
+        Ok(Response::new(update_reply(
+            &crate::update::snapshot(),
+            String::new(),
+        )))
     }
 
     async fn apply_update(&self, _: Request<Empty>) -> Result<Response<Empty>, Status> {
-        match crate::update::check_for_updates().await {
-            crate::update::UpdateCheckResult::UpdateAvailable(info) => {
-                let path = crate::update::download_update(&info)
-                    .await
-                    .map_err(|e| Status::internal(format!("download failed: {e}")))?;
-                crate::update::install_update(&path)
-                    .map_err(|e| Status::internal(format!("install failed: {e}")))?;
-                Ok(Response::new(Empty {}))
-            }
-            crate::update::UpdateCheckResult::UpToDate => {
-                Err(Status::failed_precondition("already up to date"))
-            }
-            crate::update::UpdateCheckResult::Error(e) => Err(Status::unavailable(e)),
-        }
+        let outcome = tokio::task::spawn_blocking(crate::update::apply_latest)
+            .await
+            .map_err(|e| Status::internal(format!("update task stopped: {e}")))?;
+        outcome.map_err(Status::unavailable)?;
+        Ok(Response::new(Empty {}))
+    }
+
+    async fn download_update(&self, _: Request<Empty>) -> Result<Response<UpdateReply>, Status> {
+        Ok(update_step(crate::update::download_latest).await)
+    }
+
+    async fn set_update_policy(
+        &self,
+        request: Request<UpdatePolicyRequest>,
+    ) -> Result<Response<UpdateReply>, Status> {
+        let text = request.into_inner().policy;
+        let policy = crate::update::Policy::parse(&text).ok_or_else(|| {
+            Status::invalid_argument("policy must be manual, download or install")
+        })?;
+        crate::update::set_policy(policy).map_err(Status::internal)?;
+        Ok(Response::new(update_reply(
+            &crate::update::snapshot(),
+            String::new(),
+        )))
+    }
+
+    async fn get_apk(&self, _: Request<Empty>) -> Result<Response<ApkReply>, Status> {
+        let info = tokio::task::spawn_blocking(crate::update::apk_info)
+            .await
+            .map_err(|e| Status::internal(format!("update task stopped: {e}")))?;
+        Ok(Response::new(apk_reply(info.map_err(Status::unavailable)?)))
+    }
+
+    async fn save_apk(&self, _: Request<Empty>) -> Result<Response<ApkReply>, Status> {
+        let info = tokio::task::spawn_blocking(crate::update::save_apk)
+            .await
+            .map_err(|e| Status::internal(format!("update task stopped: {e}")))?;
+        Ok(Response::new(apk_reply(info.map_err(Status::unavailable)?)))
     }
 }
 
@@ -979,8 +1047,21 @@ impl TransferService for TransferServiceImpl {
 
         // Read the file into memory (bounded). Larger files will stream from
         // disk in a future iteration; this covers the common transfer size.
-        let data = std::fs::read(&r.file_path)
-            .map_err(|e| Status::not_found(format!("cannot read '{}': {e}", r.file_path)))?;
+        // A folder cannot be read as one file: say so, instead of the OS's "access denied" for a directory.
+        if std::path::Path::new(&r.file_path).is_dir() {
+            return Err(Status::invalid_argument(format!(
+                "'{}' is a folder. Folders cannot be sent yet: choose the files inside it, or zip the folder first.",
+                r.file_path
+            )));
+        }
+        let data = std::fs::read(&r.file_path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => Status::not_found(format!("no file at '{}'", r.file_path)),
+            std::io::ErrorKind::PermissionDenied => Status::permission_denied(format!(
+                "the daemon cannot read '{}' ({e}). The daemon runs as its own account: give that account read access, or copy the file somewhere it can read.",
+                r.file_path
+            )),
+            _ => Status::failed_precondition(format!("cannot read '{}': {e}", r.file_path)),
+        })?;
         if data.len() as u64 > crate::outbox::MAX_FILE {
             return Err(Status::resource_exhausted(
                 "files over 200 MB need chunked disk streaming (coming soon)",
@@ -1228,6 +1309,23 @@ impl SettingsService for SettingsServiceImpl {
                     format!("running,sessions={},port={}", st.active_sessions, st.port)
                 }
                 None => "stopped".to_string(),
+            };
+            return Ok(Response::new(SettingReply { value, found: true }));
+        }
+
+        // The addresses other machines can reach this device at: the peer listener's port on each reachable
+        // interface. A loopback-only listener reports just its own address, so the window can say why it is unreachable.
+        if key == "net.addresses" {
+            let listen = s.peer_listen;
+            drop(s);
+            let value = match listen {
+                None => String::new(),
+                Some(l) if l.ip().is_loopback() => l.to_string(),
+                Some(l) => crate::peer_discovery::reachable_ipv4()
+                    .into_iter()
+                    .map(|ip| std::net::SocketAddr::new(ip, l.port()).to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
             };
             return Ok(Response::new(SettingReply { value, found: true }));
         }
@@ -2063,6 +2161,14 @@ pub fn add_all_services(
         if authorized {
             Ok(request)
         } else {
+            // The token is never logged; a caller without it is a fact worth keeping.
+            transferd_activity::record(
+                transferd_activity::Level::Warn,
+                "security",
+                "grpc",
+                "refused a gRPC call with a missing or wrong token",
+                &[],
+            );
             Err(tonic::Status::unauthenticated(
                 "missing or invalid auth token",
             ))
