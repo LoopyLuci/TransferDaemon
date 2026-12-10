@@ -48,7 +48,12 @@ impl TokenBucket {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.rate_bps = rate_bps;
         g.capacity = rate_bps.min(1e12);
-        g.tokens = g.tokens.min(g.capacity);
+        if bandwidth_kbps == 0 {
+            // Unlimited: refill at once so the switch does not depend on elapsed time.
+            g.tokens = g.capacity;
+        } else {
+            g.tokens = g.tokens.min(g.capacity);
+        }
     }
 
     /// Try to consume `bytes` tokens. Returns `true` if permitted, `false` if throttled.

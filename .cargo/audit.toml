@@ -53,13 +53,4 @@ ignore = [
     # the webrtc 0.21 migration of transferd-webrtc (a rewrite, not a version bump).
     # Time-boxed: remove by 2026-12-31 via that migration; deadline tracked by the maintainer.
     "RUSTSEC-2026-0387",
-
-    # RUSTSEC-2026-0620 — curve25519-dalek 4.1.3, scalar-multiplication bug in the AVX-512 backend. The fix is
-    # only in curve25519-dalek 5.1.0, which needs ed25519-dalek 3 and x25519-dalek 3 (direct dependencies of
-    # transferd-crypto, both 2.x now): a major bump with API changes, not a lockfile bump. The bug is reached only
-    # when the crate is compiled on nightly on an AVX-512 CPU (runtime backend selection), so stable builds and the
-    # release binaries are not affected. The nightly fuzz smoke job is the one to watch. Time-boxed: remove by
-    # 2026-12-31 through the ed25519-dalek 3 / x25519-dalek 3 migration of transferd-crypto. Deadline tracked by the
-    # maintainer.
-    "RUSTSEC-2026-0620",
 ]
