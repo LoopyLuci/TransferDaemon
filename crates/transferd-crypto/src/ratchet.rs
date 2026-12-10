@@ -159,7 +159,9 @@ pub struct DoubleRatchet {
     root_key: Zeroizing<[u8; 32]>,
     send_chain: RatchetChain,
     recv_chain: RatchetChain,
-    my_dh_secret: Zeroizing<StaticSecret>,
+    /// Zeroized on drop by `StaticSecret` itself (x25519-dalek 3: `Drop` + `ZeroizeOnDrop`),
+    /// so no `Zeroizing` wrapper is needed.
+    my_dh_secret: StaticSecret,
     my_dh_pk: [u8; 32],
     peer_dh_pk: [u8; 32],
     peer_dh_pk_known: bool,
@@ -178,7 +180,7 @@ pub struct DoubleRatchet {
 impl DoubleRatchet {
     /// Initialise from the handshake session key (the root key).
     pub fn new(root_key: &[u8; 32], is_initiator: bool) -> Self {
-        let secret = StaticSecret::random_from_rng(rand::rngs::OsRng);
+        let secret = StaticSecret::random();
         let my_pk: [u8; 32] = X25519PublicKey::from(&secret).to_bytes();
         let (my_kem_dk, my_kem_ek) = fresh_kem();
         // The initiator sends with the "send" chain; the responder sends with
@@ -188,7 +190,7 @@ impl DoubleRatchet {
             root_key: Zeroizing::new(*root_key),
             send_chain: RatchetChain::init(root_key, send_ctx),
             recv_chain: RatchetChain::init(root_key, recv_ctx),
-            my_dh_secret: Zeroizing::new(secret),
+            my_dh_secret: secret,
             my_dh_pk: my_pk,
             peer_dh_pk: [0u8; 32],
             peer_dh_pk_known: false,
@@ -257,7 +259,7 @@ impl DoubleRatchet {
     /// root, and reset the send chain. Requires the peer's ratchet key to be
     /// known. Returns the ML-KEM ciphertext to publish with the message.
     fn dh_step_send(&mut self) -> Option<Vec<u8>> {
-        let secret = StaticSecret::random_from_rng(rand::rngs::OsRng);
+        let secret = StaticSecret::random();
         let pk: [u8; 32] = X25519PublicKey::from(&secret).to_bytes();
         let shared = secret.diffie_hellman(&X25519PublicKey::from(self.peer_dh_pk));
         // Post-quantum component: fresh ML-KEM keypair + encapsulate to the
@@ -272,8 +274,8 @@ impl DoubleRatchet {
             (None, None)
         };
         self.derive_new_root(shared.as_bytes(), kem_ss.as_deref());
-        self.my_dh_secret.zeroize();
-        *self.my_dh_secret = secret;
+        // Assigning drops the previous secret, which zeroizes its bytes on drop.
+        self.my_dh_secret = secret;
         self.my_dh_pk = pk;
         let (send_ctx, _) = Self::chain_contexts(self.is_initiator);
         self.send_chain = RatchetChain::init(&self.root_key, send_ctx);
