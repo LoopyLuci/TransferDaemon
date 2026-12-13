@@ -6,6 +6,7 @@ pub mod grpc;
 pub mod handshake_manager;
 pub mod key_protect;
 pub mod limits;
+pub mod mailsms;
 pub mod mesh;
 pub mod message_crypto;
 pub mod outbox;

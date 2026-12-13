@@ -290,8 +290,14 @@ impl Hub {
                 if ext.operations().iter().any(|o| o.id == op.id) {
                     return ext.call(&op.id, args).await.map_err(|(code, message)| {
                         let status = match code.as_str() {
-                            "bad_arguments" | "protocol" | "bad_node_id" => StatusCode::BAD_REQUEST,
-                            "unreachable" | "relay_failed" => StatusCode::SERVICE_UNAVAILABLE,
+                            "bad_arguments" | "protocol" | "bad_node_id" | "invalid" => {
+                                StatusCode::BAD_REQUEST
+                            }
+                            "unreachable" | "relay_failed" | "offline" => {
+                                StatusCode::SERVICE_UNAVAILABLE
+                            }
+                            // Mail and SMS that are off, or not paired yet: the call is fine, the state is not.
+                            "not_configured" => StatusCode::PRECONDITION_FAILED,
                             "denied" | "identity_mismatch" => StatusCode::FORBIDDEN,
                             "no_such_service" | "group_empty" => StatusCode::NOT_FOUND,
                             "rate_limited" => StatusCode::TOO_MANY_REQUESTS,
@@ -793,11 +799,25 @@ fn redact(v: &mut Value) {
                 || k.contains("token")
                 || k.contains("secret")
                 || k.contains("password")
+                // A one-use pairing code (`mail.pair`) is a credential until it is spent.
+                || k == "code"
             {
                 *val = json!("***");
             } else {
                 redact(val);
             }
+        }
+    }
+    // Arrays too (mail attachments are a list of objects), and no long body or file goes into the audit file.
+    if let Some(a) = v.as_array_mut() {
+        for item in a {
+            redact(item);
+        }
+    }
+    if let Some(s) = v.as_str() {
+        let n = s.chars().count();
+        if n > 2000 {
+            *v = json!(format!("<{n} characters>"));
         }
     }
 }
@@ -1389,4 +1409,31 @@ fn write_discovery(d: &Discovery) -> std::io::Result<()> {
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
     }
     std::fs::rename(&tmp, &path)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod redact_tests {
+    use super::redact;
+    use serde_json::json;
+
+    #[test]
+    fn credentials_never_reach_the_audit_file() {
+        let mut v = json!({"token": "ms_x", "code": "ABCDE", "nested": {"password": "p"}, "to": ["a@b.c"], "id": 4});
+        redact(&mut v);
+        assert_eq!(v["token"], "***");
+        assert_eq!(v["code"], "***");
+        assert_eq!(v["nested"]["password"], "***");
+        assert_eq!(v["to"][0], "a@b.c");
+        assert_eq!(v["id"], 4);
+    }
+
+    #[test]
+    fn a_long_body_or_attachment_is_not_copied_into_the_audit_file() {
+        let mut v = json!({"text": "short", "attachments": [{"name": "f.bin", "data": "A".repeat(5000), "token": "t"}]});
+        redact(&mut v);
+        assert_eq!(v["text"], "short");
+        assert_eq!(v["attachments"][0]["data"], "<5000 characters>");
+        assert_eq!(v["attachments"][0]["token"], "***");
+    }
 }

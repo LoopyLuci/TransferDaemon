@@ -139,6 +139,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => None,
     };
 
+    // Email and SMS: a client for a Mailstack server on a paired node, reached over the overlay. Off until the user
+    // turns it on in the window (Mail, Settings); its operations are on the control hub as `mail.*`.
+    let _mail = hub
+        .as_ref()
+        .map(|hub| transferd_lib::mailsms::start(hub, _overlay.clone()));
+
     // Start the telemetry collector and wire the global ATE hook.
     let telemetry_dir = transferd_control::client::data_dir().join("telemetry");
     std::fs::create_dir_all(&telemetry_dir)?;

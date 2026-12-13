@@ -165,6 +165,7 @@ pub struct TransferDaemonApp {
     pub toasts: ToastManager,
     /// Watches the daemon's update state, and prompts when a release is found, downloaded or installed.
     update_watch: crate::pages::updates::UpdateWatch,
+    mail_watch: crate::pages::mail::MailWatch,
     /// Last frame time for animation updates.
     last_frame_time: Instant,
     /// Base pixels-per-point (platform density) before user scaling. Captured
@@ -242,6 +243,7 @@ impl TransferDaemonApp {
             keyboard_was_wanted: false,
             toasts: ToastManager::new(),
             update_watch: crate::pages::updates::UpdateWatch::default(),
+            mail_watch: crate::pages::mail::MailWatch::default(),
             last_frame_time: Instant::now(),
             base_pixels_per_point: 0.0,
             tray_tx: None,
@@ -494,6 +496,16 @@ impl eframe::App for TransferDaemonApp {
                 &title,
                 &detail,
                 crate::notifications::NotificationLevel::Info,
+            );
+        }
+        // New mail and texts: an in-app toast and a desktop notification, whichever page is open. The daemon makes the
+        // notices only for what the user's notification settings allow.
+        for (title, detail) in self.mail_watch.poll(ctx) {
+            self.toasts.info(format!("{title}: {detail}"));
+            crate::notifications::send_notification(
+                &title,
+                &detail,
+                crate::notifications::NotificationLevel::NewMessage,
             );
         }
         // ── Handle system tray events (ShowWindow, Quit) ─────────────────────

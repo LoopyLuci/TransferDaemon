@@ -7575,6 +7575,7 @@ dependencies = [
  "transferd-core",
  "transferd-crypto",
  "transferd-dns",
+ "transferd-mail",
  "transferd-overlay",
  "transferd-relay",
  "transferd-store",
@@ -7742,6 +7743,22 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "webpki-roots 0.26.11",
+]
+
+[[package]]
+name = "transferd-mail"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "parking_lot",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "transferd-overlay",
 ]
 
 [[package]]
@@ -7979,6 +7996,7 @@ dependencies = [
  "transferd-activity",
  "transferd-api",
  "transferd-control",
+ "transferd-mail",
  "transferd-webrtc",
 ]
 
