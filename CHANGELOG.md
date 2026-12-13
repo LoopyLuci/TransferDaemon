@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Email and SMS:** the daemon is a client of a Mailstack server (the self-hosted mail and SMS platform), reached over the overlay with no open port. New crate `transferd-mail` (client, pairing, offline queue, sync, notices, settings), `mail.*` operations on the control hub, and **Mail** and **SMS** pages in the window (inbox, reader with the conversation, compose, outbox queue, conversations with delivery state, a segment counter, settings with a switch for each). Mail is shown as plain text; images and links are never loaded or opened; attachments are saved, never run. Off until turned on. Design: `docs/EMAIL-SMS.md`.
 - **Security:** `transferd-webrtc` moves to webrtc 0.21 (the sans-IO `rtc` stack), and the Ed25519 and X25519 crates to 3.0, which clears RUSTSEC-2026-0620 (curve25519-dalek) and the old webrtc-dtls dependency chain. Calls keep the same signalling JSON and audio payload layout. A local bandwidth cap is now the track's maximum bitrate; the `b=AS:` line is added to the SDP sent to the peer only, because the new stack rejects an edited local description. `RtcCallSession` gained `new_outgoing_on` and `new_incoming_on` to choose the local UDP address.
 - **Security:** upgrade the gRPC stack to tonic 0.12 and the control hub to axum 0.7, removing the vulnerable h2 0.3
   dependency. The generated `transferd-api` client now uses prost 0.13 and tonic 0.12.

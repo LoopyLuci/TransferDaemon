@@ -44,6 +44,7 @@ transferd-control    = { path = "../transferd-control" }
 transferd-activity   = { path = "../transferd-activity" }
 sha2 = "0.10"
 transferd-overlay    = { path = "../transferd-overlay" }
+transferd-mail       = { path = "../transferd-mail" }
 dirs                 = { workspace = true }
 aes-gcm = { workspace = true }
 argon2  = { workspace = true }

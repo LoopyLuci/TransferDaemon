@@ -20,6 +20,8 @@ pub enum Tab {
     Connections,
     Activity,
     Terminal,
+    Mail,
+    Sms,
 }
 
 /// Actions available from a contact's overflow menu.
@@ -58,6 +60,8 @@ pub struct HomePage {
     connections: crate::pages::connections::ConnectionsPage,
     activity: crate::pages::activity::ActivityPage,
     terminal: crate::pages::terminal::TerminalPage,
+    mail: crate::pages::mail::MailPage,
+    sms: crate::pages::sms::SmsPage,
 }
 
 impl Default for HomePage {
@@ -82,6 +86,8 @@ impl Default for HomePage {
             connections: crate::pages::connections::ConnectionsPage::default(),
             activity: crate::pages::activity::ActivityPage::default(),
             terminal: crate::pages::terminal::TerminalPage::default(),
+            mail: crate::pages::mail::MailPage::default(),
+            sms: crate::pages::sms::SmsPage::default(),
         }
     }
 }
@@ -94,7 +100,9 @@ const BAR_MARGIN: f32 = 6.0;
 const MIN_LABELLED_SLOT: f32 = 60.0;
 /// Tabs shown directly in the compact bar. The rest sit behind "More".
 const PRIMARY_TABS: [Tab; 4] = [Tab::Chats, Tab::Groups, Tab::Contacts, Tab::Transfers];
-const MORE_TABS: [Tab; 5] = [
+const MORE_TABS: [Tab; 7] = [
+    Tab::Mail,
+    Tab::Sms,
     Tab::Settings,
     Tab::Connections,
     Tab::Telemetry,
@@ -102,11 +110,13 @@ const MORE_TABS: [Tab; 5] = [
     Tab::Terminal,
 ];
 /// Every tab, in the order the side rail shows them.
-const RAIL_TABS: [Tab; 9] = [
+const RAIL_TABS: [Tab; 11] = [
     Tab::Chats,
     Tab::Groups,
     Tab::Contacts,
     Tab::Transfers,
+    Tab::Mail,
+    Tab::Sms,
     Tab::Settings,
     Tab::Connections,
     Tab::Telemetry,
@@ -126,6 +136,8 @@ fn tab_info(t: Tab) -> (&'static str, &'static str) {
         Tab::Telemetry => ("📊", "Metrics"),
         Tab::Activity => ("📜", "Activity"),
         Tab::Terminal => (">_", "Terminal"),
+        Tab::Mail => ("✉", "Mail"),
+        Tab::Sms => ("📱", "SMS"),
     }
 }
 
@@ -256,7 +268,7 @@ impl HomePage {
         // ── Top bar (title) ───────────────────────────────────────────────────
         if !matches!(
             self.tab,
-            Tab::Settings | Tab::Telemetry | Tab::Activity | Tab::Terminal
+            Tab::Settings | Tab::Telemetry | Tab::Activity | Tab::Terminal | Tab::Mail | Tab::Sms
         ) {
             egui::TopBottomPanel::top("home_top_bar")
                 .frame(
@@ -371,6 +383,28 @@ impl HomePage {
                     .frame(egui::Frame::none().fill(tokens.palette.bg_primary))
                     .show(ctx, |ui| {
                         self.terminal.show(ui);
+                    });
+            }
+            Tab::Mail => {
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::none()
+                            .fill(tokens.palette.bg_primary)
+                            .inner_margin(egui::Margin::symmetric(12.0, 4.0)),
+                    )
+                    .show(ctx, |ui| {
+                        self.mail.show(ui);
+                    });
+            }
+            Tab::Sms => {
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::none()
+                            .fill(tokens.palette.bg_primary)
+                            .inner_margin(egui::Margin::symmetric(12.0, 4.0)),
+                    )
+                    .show(ctx, |ui| {
+                        self.sms.show(ui);
                     });
             }
         }
@@ -1054,11 +1088,13 @@ fn format_time(ts: u64) -> String {
 mod tests {
     use super::*;
 
-    const ALL_TABS: [Tab; 9] = [
+    const ALL_TABS: [Tab; 11] = [
         Tab::Chats,
         Tab::Groups,
         Tab::Contacts,
         Tab::Transfers,
+        Tab::Mail,
+        Tab::Sms,
         Tab::Settings,
         Tab::Connections,
         Tab::Telemetry,
