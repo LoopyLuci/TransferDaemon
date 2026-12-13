@@ -23,9 +23,10 @@
 //! KDF: `blake3::derive_key` with domain context = "TransferDaemon-v1-hybrid-session-key".
 //!
 //! ## rand_core version note
-//! `ml-kem 0.3` requires `rand_core 0.10`; `x25519-dalek 2` requires `rand_core 0.6`.
-//! To avoid the conflict we bypass both RNG traits entirely: we generate raw bytes with
-//! `rand 0.8` and construct ml-kem's `Seed` / `B32` via their `From<[u8; N]>` impls,
+//! `ml-kem 0.3` and `x25519-dalek 3` both use `rand_core 0.10`. X25519 secrets come from
+//! `x25519_dalek::EphemeralSecret::random()` (getrandom), so no RNG trait crosses the boundary.
+//! For ML-KEM we generate raw bytes with `rand 0.8` and construct ml-kem's `Seed` / `B32` via their
+//! `From<[u8; N]>` impls,
 //! then call the deterministic seed-based / `encapsulate_deterministic` APIs.
 
 use ml_kem::{
@@ -135,8 +136,8 @@ pub struct Initiator {
 impl Initiator {
     /// Generates all ephemeral key material for the initiator role.
     pub fn new() -> Self {
-        // X25519: rand_core 0.6 OsRng via rand 0.8.
-        let x25519_sk = EphemeralSecret::random_from_rng(rand::rngs::OsRng);
+        // X25519: a fresh ephemeral secret from the OS (getrandom).
+        let x25519_sk = EphemeralSecret::random();
 
         // ML-KEM-768: generate a random 64-byte seed using rand 0.8, then use the
         // seed-based API to avoid the rand_core 0.10 dependency.
@@ -187,7 +188,7 @@ pub struct Responder {
 impl Responder {
     pub fn new() -> Self {
         Self {
-            x25519_sk: EphemeralSecret::random_from_rng(rand::rngs::OsRng),
+            x25519_sk: EphemeralSecret::random(),
         }
     }
 

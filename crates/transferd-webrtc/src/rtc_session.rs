@@ -12,17 +12,25 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, Mutex};
 
-// webrtc-rs imports
-use webrtc::api::media_engine::MediaEngine;
-use webrtc::api::setting_engine::SettingEngine;
-use webrtc::api::APIBuilder;
-use webrtc::peer_connection::configuration::RTCConfiguration;
-use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
-use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
-use webrtc::peer_connection::RTCPeerConnection;
-use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability;
-use webrtc::track::track_local::track_local_static_rtp::TrackLocalStaticRTP;
-use webrtc::track::track_local::{TrackLocal, TrackLocalWriter};
+// webrtc-rs imports (0.21: sans-IO `rtc` core with a thin async layer on top)
+use bytes::Bytes;
+use rtc::media_stream::MediaStreamTrack;
+use rtc::rtp;
+use rtc::rtp_transceiver::rtp_sender::{
+    RTCRtpCodec, RTCRtpCodingParameters, RTCRtpEncodingParameters, RtpCodecKind,
+};
+use webrtc::media_stream::track_local::static_rtp::TrackLocalStaticRTP;
+use webrtc::media_stream::track_local::TrackLocal;
+use webrtc::media_stream::track_remote::{TrackRemote, TrackRemoteEvent};
+use webrtc::peer_connection::{
+    MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler,
+    RTCConfigurationBuilder, RTCIceCandidateInit, RTCPeerConnectionIceEvent,
+    RTCPeerConnectionState, RTCSdpType, RTCSessionDescription,
+};
+
+/// Local UDP address the peer connection binds. A wildcard means every non-loopback interface,
+/// which is what a call between two machines needs.
+const DEFAULT_UDP_BIND: &str = "0.0.0.0:0";
 
 // ---------------------------------------------------------------------------
 // RtcCallSession
@@ -72,10 +80,9 @@ pub struct RtcCallSession {
 
     /// ICE candidates queued by `on_ice_candidate` callbacks.
     pub ice_rx: mpsc::Receiver<IceCandidateInit>,
-    ice_tx: mpsc::Sender<IceCandidateInit>,
 
     /// The underlying WebRTC peer connection.
-    peer_connection: Arc<RTCPeerConnection>,
+    peer_connection: Arc<dyn PeerConnection>,
 
     /// Audio track for sending local audio to remote.
     audio_track: Option<Arc<TrackLocalStaticRTP>>,
@@ -102,14 +109,26 @@ impl RtcCallSession {
         media: Arc<dyn MediaCapture>,
         max_kbps: Option<u64>,
     ) -> Result<Self, WebRtcError> {
+        Self::new_outgoing_on(conv_id, video, media, max_kbps, DEFAULT_UDP_BIND).await
+    }
+
+    /// Like [`new_outgoing`](Self::new_outgoing), binding the given local UDP address instead of
+    /// every interface (for example `127.0.0.1:0` for a call that never leaves the machine).
+    pub async fn new_outgoing_on(
+        conv_id: String,
+        video: bool,
+        media: Arc<dyn MediaCapture>,
+        max_kbps: Option<u64>,
+        udp_bind: &str,
+    ) -> Result<Self, WebRtcError> {
         let call_id = gen_id("call");
         let state = Arc::new(Mutex::new(CallState::Outgoing {
             call_id: call_id.clone(),
             conv_id: conv_id.clone(),
         }));
 
-        let (pc, ice_tx, ice_rx, audio_track, remote_audio_rx, tasks) =
-            setup_peer_connection(&call_id).await?;
+        let (pc, ice_rx, audio_track, remote_audio_rx, tasks) =
+            setup_peer_connection(&call_id, udp_bind, max_kbps).await?;
 
         let (audio_stop_tx, audio_stop_rx) = mpsc::channel(1);
         let (video_stop_tx, video_stop_rx) = mpsc::channel(1);
@@ -124,7 +143,6 @@ impl RtcCallSession {
             remote_audio_rx,
             remote_video_rx: None,
             ice_rx,
-            ice_tx,
             peer_connection: pc,
             audio_track,
             video_track: None,
@@ -138,26 +156,26 @@ impl RtcCallSession {
             .start_media_capture(media, audio_stop_rx, video_stop_rx)
             .await;
 
-        // Set up ICE candidate forwarding
-        session.setup_ice_forwarding().await;
-
         // Generate SDP offer, applying the configured bandwidth cap.
-        let mut offer = session
+        let offer = session
             .peer_connection
             .create_offer(None)
             .await
             .map_err(|e| WebRtcError::SdpError(e.to_string()))?;
-        if let Some(kbps) = session.max_kbps {
-            offer.sdp = inject_b_as(&offer.sdp, kbps);
-        }
+        // The stack only accepts the exact SDP it generated as the local description, so the cap
+        // goes into the copy that is signalled to the peer, and into the track's own max bitrate.
+        let signalled = match session.max_kbps {
+            Some(kbps) => with_bandwidth_cap(&offer, kbps)?,
+            None => offer.clone(),
+        };
         session
             .peer_connection
-            .set_local_description(offer.clone())
+            .set_local_description(offer)
             .await
             .map_err(|e| WebRtcError::SdpError(e.to_string()))?;
 
         session.local_sdp =
-            serde_json::to_string(&offer).map_err(|e| WebRtcError::SdpError(e.to_string()))?;
+            serde_json::to_string(&signalled).map_err(|e| WebRtcError::SdpError(e.to_string()))?;
 
         Ok(session)
     }
@@ -172,6 +190,29 @@ impl RtcCallSession {
         media: Arc<dyn MediaCapture>,
         max_kbps: Option<u64>,
     ) -> Result<Self, WebRtcError> {
+        Self::new_incoming_on(
+            call_id,
+            conv_id,
+            video,
+            remote_sdp,
+            media,
+            max_kbps,
+            DEFAULT_UDP_BIND,
+        )
+        .await
+    }
+
+    /// Like [`new_incoming`](Self::new_incoming), binding the given local UDP address instead of
+    /// every interface.
+    pub async fn new_incoming_on(
+        call_id: String,
+        conv_id: String,
+        video: bool,
+        remote_sdp: String,
+        media: Arc<dyn MediaCapture>,
+        max_kbps: Option<u64>,
+        udp_bind: &str,
+    ) -> Result<Self, WebRtcError> {
         let state = Arc::new(Mutex::new(CallState::Incoming {
             call_id: call_id.clone(),
             conv_id: conv_id.clone(),
@@ -179,8 +220,8 @@ impl RtcCallSession {
             remote_sdp: remote_sdp.clone(),
         }));
 
-        let (pc, ice_tx, ice_rx, audio_track, remote_audio_rx, tasks) =
-            setup_peer_connection(&call_id).await?;
+        let (pc, ice_rx, audio_track, remote_audio_rx, tasks) =
+            setup_peer_connection(&call_id, udp_bind, max_kbps).await?;
 
         let (audio_stop_tx, audio_stop_rx) = mpsc::channel(1);
         let (video_stop_tx, video_stop_rx) = mpsc::channel(1);
@@ -195,7 +236,6 @@ impl RtcCallSession {
             remote_audio_rx,
             remote_video_rx: None,
             ice_rx,
-            ice_tx,
             peer_connection: pc,
             audio_track,
             video_track: None,
@@ -209,9 +249,6 @@ impl RtcCallSession {
             .start_media_capture(media, audio_stop_rx, video_stop_rx)
             .await;
 
-        // Set up ICE candidate forwarding
-        session.setup_ice_forwarding().await;
-
         // Set remote description (offer from caller)
         let offer: RTCSessionDescription =
             serde_json::from_str(&remote_sdp).map_err(|e| WebRtcError::SdpError(e.to_string()))?;
@@ -222,22 +259,23 @@ impl RtcCallSession {
             .map_err(|e| WebRtcError::SdpError(e.to_string()))?;
 
         // Generate SDP answer, applying the configured bandwidth cap.
-        let mut answer = session
+        let answer = session
             .peer_connection
             .create_answer(None)
             .await
             .map_err(|e| WebRtcError::SdpError(e.to_string()))?;
-        if let Some(kbps) = session.max_kbps {
-            answer.sdp = inject_b_as(&answer.sdp, kbps);
-        }
+        let signalled = match session.max_kbps {
+            Some(kbps) => with_bandwidth_cap(&answer, kbps)?,
+            None => answer.clone(),
+        };
         session
             .peer_connection
-            .set_local_description(answer.clone())
+            .set_local_description(answer)
             .await
             .map_err(|e| WebRtcError::SdpError(e.to_string()))?;
 
         session.local_sdp =
-            serde_json::to_string(&answer).map_err(|e| WebRtcError::SdpError(e.to_string()))?;
+            serde_json::to_string(&signalled).map_err(|e| WebRtcError::SdpError(e.to_string()))?;
 
         Ok(session)
     }
@@ -286,7 +324,7 @@ impl RtcCallSession {
     /// Inject an external ICE candidate (from the remote peer) into the session.
     pub async fn add_remote_ice(&self, candidate: IceCandidateInit) {
         // Parse the ICE candidate and add it to the peer connection
-        let ice_init = webrtc::ice_transport::ice_candidate::RTCIceCandidateInit {
+        let ice_init = RTCIceCandidateInit {
             candidate: candidate.candidate,
             sdp_mid: candidate.sdp_mid,
             sdp_mline_index: candidate.sdp_mline_index,
@@ -325,7 +363,7 @@ impl RtcCallSession {
             let media_clone = media.clone();
             self._tasks.push(tokio::spawn(async move {
                 let mut sequence_number: u16 = 0;
-                let ssrc: u32 = 12345;
+                let ssrc: u32 = AUDIO_SSRC;
                 loop {
                     tokio::select! {
                         Some(samples) = local_audio.recv() => {
@@ -334,27 +372,34 @@ impl RtcCallSession {
                                 .map(|&s| (s * 32767.0).clamp(-32768.0, 32767.0) as i16)
                                 .collect();
 
-                            // Create RTP payload with proper header
-                            let mut payload = Vec::with_capacity(12 + i16_samples.len() * 2);
-
-                            // RTP Header (12 bytes)
-                            // Version=2, Padding=0, Extension=0, CSRC=0, Marker=0
-                            payload.push(0x80); // V=2, P=0, X=0, CC=0
-                            payload.push(111);  // PT=111 (Opus)
-                            // Sequence number (big-endian)
-                            payload.extend_from_slice(&sequence_number.to_be_bytes());
-                            // Timestamp (48kHz, big-endian)
+                            // Payload layout is unchanged from the 0.12 release so calls
+                            // between old and new daemons still interoperate: a 12-byte
+                            // pseudo-header (V=2, PT=111, sequence, 48 kHz timestamp, SSRC)
+                            // followed by big-endian i16 PCM. The RTP header proper is written
+                            // by the stack from the packet's `header`.
                             let timestamp = (sequence_number as u32) * 480; // 20ms frames
+                            let mut payload = Vec::with_capacity(12 + i16_samples.len() * 2);
+                            payload.push(0x80);
+                            payload.push(111);
+                            payload.extend_from_slice(&sequence_number.to_be_bytes());
                             payload.extend_from_slice(&timestamp.to_be_bytes());
-                            // SSRC (big-endian)
                             payload.extend_from_slice(&ssrc.to_be_bytes());
-
-                            // Audio payload (i16 PCM)
                             for &sample in &i16_samples {
                                 payload.extend_from_slice(&sample.to_be_bytes());
                             }
 
-                            if let Err(e) = track.write(&payload).await {
+                            let packet = rtp::packet::Packet {
+                                header: rtp::header::Header {
+                                    version: 2,
+                                    payload_type: 111,
+                                    sequence_number,
+                                    timestamp,
+                                    ssrc,
+                                    ..Default::default()
+                                },
+                                payload: Bytes::from(payload),
+                            };
+                            if let Err(e) = track.write_rtp(packet).await {
                                 tracing::error!("[WebRTC] Error writing audio: {e}");
                             }
                             sequence_number = sequence_number.wrapping_add(1);
@@ -388,20 +433,27 @@ impl RtcCallSession {
                                         // careful integration. For now, sending raw RGBA.
                                         // In production, this would use VP8 encoding for proper
                                         // video compression and interoperability.
-                                        let mut payload = Vec::with_capacity(12 + frame.rgba.len());
-
-                                        // RTP Header (12 bytes)
-                                        payload.push(0x80); // V=2, P=0, X=0, CC=0
-                                        payload.push(96);   // PT=96 (VP8)
-                                        payload.extend_from_slice(&sequence_number.to_be_bytes());
                                         let timestamp = (sequence_number as u32) * 900; // 30fps @ 90kHz
+                                        let mut payload = Vec::with_capacity(12 + frame.rgba.len());
+                                        payload.push(0x80); // V=2, P=0, X=0, CC=0
+                                        payload.push(96); // PT=96 (VP8)
+                                        payload.extend_from_slice(&sequence_number.to_be_bytes());
                                         payload.extend_from_slice(&timestamp.to_be_bytes());
                                         payload.extend_from_slice(&ssrc.to_be_bytes());
-
-                                        // Video payload (raw frame data)
                                         payload.extend_from_slice(&frame.rgba);
 
-                                        if let Err(e) = track.write(&payload).await {
+                                        let packet = rtp::packet::Packet {
+                                            header: rtp::header::Header {
+                                                version: 2,
+                                                payload_type: 96,
+                                                sequence_number,
+                                                timestamp,
+                                                ssrc,
+                                                ..Default::default()
+                                            },
+                                            payload: Bytes::from(payload),
+                                        };
+                                        if let Err(e) = track.write_rtp(packet).await {
                                             tracing::error!("[WebRTC] Error writing video: {e}");
                                         }
                                         sequence_number = sequence_number.wrapping_add(1);
@@ -425,159 +477,174 @@ impl RtcCallSession {
             }
         }
     }
-
-    async fn setup_ice_forwarding(&mut self) {
-        let ice_tx = self.ice_tx.clone();
-
-        self.peer_connection.on_ice_candidate(Box::new(
-            move |candidate: Option<webrtc::ice_transport::ice_candidate::RTCIceCandidate>| {
-                let ice_tx = ice_tx.clone();
-                Box::pin(async move {
-                    if let Some(candidate) = candidate {
-                        if let Ok(json) = candidate.to_json() {
-                            let ice_candidate = IceCandidateInit {
-                                candidate: json.candidate,
-                                sdp_mid: json.sdp_mid,
-                                sdp_mline_index: json.sdp_mline_index,
-                            };
-                            let _ = ice_tx.send(ice_candidate).await;
-                        }
-                    }
-                })
-            },
-        ));
-    }
 }
 
 // ---------------------------------------------------------------------------
 // Peer connection setup
 // ---------------------------------------------------------------------------
 
+/// Receives the peer connection's events: it forwards local ICE candidates to the signaling side
+/// and turns incoming RTP into audio samples.
+struct CallEvents {
+    ice_tx: mpsc::Sender<IceCandidateInit>,
+    remote_audio_tx: mpsc::Sender<AudioSamples>,
+}
+
+#[async_trait::async_trait]
+impl PeerConnectionEventHandler for CallEvents {
+    async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
+        if let Ok(json) = event.candidate.to_json() {
+            let _ = self
+                .ice_tx
+                .send(IceCandidateInit {
+                    candidate: json.candidate,
+                    sdp_mid: json.sdp_mid,
+                    sdp_mline_index: json.sdp_mline_index,
+                })
+                .await;
+        }
+    }
+
+    async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
+        tracing::info!("[WebRTC] Connection state: {:?}", state);
+    }
+
+    async fn on_track(&self, track: Arc<dyn TrackRemote>) {
+        let remote_audio_tx = self.remote_audio_tx.clone();
+        // `on_track` must return promptly; the read loop runs on its own task.
+        tokio::spawn(async move {
+            while let Some(event) = track.poll().await {
+                let packet = match event {
+                    TrackRemoteEvent::OnRtpPacket(packet) => packet,
+                    TrackRemoteEvent::OnEnded => break,
+                    _ => continue,
+                };
+                let Some(samples) = decode_audio_payload(&packet.payload) else {
+                    continue;
+                };
+                if remote_audio_tx.send(samples).await.is_err() {
+                    tracing::debug!("[WebRTC] Remote audio channel closed");
+                    break;
+                }
+            }
+        });
+    }
+}
+
+/// Decode a received audio payload: skip the 12-byte pseudo-header, then read big-endian i16 PCM
+/// as f32. Returns `None` for a payload too short to hold the header or with no samples.
+fn decode_audio_payload(payload: &[u8]) -> Option<AudioSamples> {
+    if payload.len() < 12 {
+        return None;
+    }
+    let samples: AudioSamples = payload[12..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| i16::from_be_bytes([chunk[0], chunk[1]]) as f32 / 32767.0)
+        .collect();
+    (!samples.is_empty()).then_some(samples)
+}
+
+/// SSRC the local audio track is announced with.
+const AUDIO_SSRC: u32 = 12345;
+
+type PeerSetup = (
+    Arc<dyn PeerConnection>,
+    mpsc::Receiver<IceCandidateInit>,
+    Option<Arc<TrackLocalStaticRTP>>,
+    mpsc::Receiver<AudioSamples>,
+    Vec<tokio::task::JoinHandle<()>>,
+);
+
 async fn setup_peer_connection(
     call_id: &str,
-) -> Result<
-    (
-        Arc<RTCPeerConnection>,
-        mpsc::Sender<IceCandidateInit>,
-        mpsc::Receiver<IceCandidateInit>,
-        Option<Arc<TrackLocalStaticRTP>>,
-        mpsc::Receiver<AudioSamples>,
-        Vec<tokio::task::JoinHandle<()>>,
-    ),
-    WebRtcError,
-> {
+    udp_bind: &str,
+    max_kbps: Option<u64>,
+) -> Result<PeerSetup, WebRtcError> {
     let tasks = Vec::new();
 
     // Create media engine and register the codecs we use (opus audio, VP8 video).
-    // `MediaEngine::default()` is an empty codec table — without registration,
-    // SDP offer/answer generation fails with `ErrSenderWithNoCodecs`.
+    // `MediaEngine::default()` is an empty codec table; without registration,
+    // SDP offer/answer generation fails.
     let mut media_engine = MediaEngine::default();
     media_engine
         .register_default_codecs()
         .map_err(|e| WebRtcError::MediaError(format!("register_default_codecs: {e}")))?;
 
-    // Create setting engine
-    let setting_engine = SettingEngine::default();
+    // ICE candidate and remote audio channels
+    let (ice_tx, ice_rx) = mpsc::channel(16);
+    let (remote_audio_tx, remote_audio_rx) = mpsc::channel(64);
 
-    // Create API
-    let api = APIBuilder::new()
-        .with_media_engine(media_engine)
-        .with_setting_engine(setting_engine)
-        .build();
-
-    // Create peer connection
-    let config = RTCConfiguration::default();
-
-    let peer_connection = Arc::new(
-        api.new_peer_connection(config)
+    let peer_connection: Arc<dyn PeerConnection> = Arc::new(
+        PeerConnectionBuilder::new()
+            .with_configuration(RTCConfigurationBuilder::new().build())
+            .with_media_engine(media_engine)
+            .with_handler(Arc::new(CallEvents {
+                ice_tx,
+                remote_audio_tx,
+            }))
+            .with_udp_addrs(vec![udp_bind.to_string()])
+            .build()
             .await
             .map_err(|e| WebRtcError::PeerConnectionError(e.to_string()))?,
     );
 
-    // Create audio track.  `clock_rate`/`channels` must match the opus codec
-    // registered in the media engine so the SDP offer/answer population finds it.
-    let audio_track = Arc::new(TrackLocalStaticRTP::new(
-        RTCRtpCodecCapability {
-            mime_type: "audio/opus".to_string(),
-            clock_rate: 48000,
-            channels: 2,
-            ..Default::default()
-        },
+    // Create the audio track. The codec must match the opus codec registered in the media
+    // engine so SDP offer/answer population finds it.
+    let audio_track = Arc::new(TrackLocalStaticRTP::new(MediaStreamTrack::new(
         format!("audio-{call_id}"),
         format!("transferd-audio-{call_id}"),
-    ));
+        format!("transferd-audio-{call_id}"),
+        RtpCodecKind::Audio,
+        vec![RTCRtpEncodingParameters {
+            rtp_coding_parameters: RTCRtpCodingParameters {
+                ssrc: Some(AUDIO_SSRC),
+                ..Default::default()
+            },
+            codec: RTCRtpCodec {
+                mime_type: "audio/opus".to_string(),
+                clock_rate: 48000,
+                channels: 2,
+                ..Default::default()
+            },
+            // The local send cap, in bits per second (0 = unbounded).
+            max_bitrate: max_kbps.map_or(0, |k| {
+                u32::try_from(k.saturating_mul(1000)).unwrap_or(u32::MAX)
+            }),
+            ..Default::default()
+        }],
+    )));
 
-    let _audio_transceiver = peer_connection
-        .add_transceiver_from_track(
-            Arc::clone(&audio_track) as Arc<dyn TrackLocal + Send + Sync>,
-            None,
-        )
+    peer_connection
+        .add_track(Arc::clone(&audio_track) as Arc<dyn TrackLocal>)
         .await
         .map_err(|e| WebRtcError::PeerConnectionError(e.to_string()))?;
 
-    // ICE candidate channel
-    let (ice_tx, ice_rx) = mpsc::channel(16);
-
-    // Monitor connection state
-    peer_connection.on_peer_connection_state_change(Box::new(
-        move |state: RTCPeerConnectionState| {
-            Box::pin(async move {
-                tracing::info!("[WebRTC] Connection state: {:?}", state);
-            })
-        },
-    ));
-
-    // Handle incoming tracks from remote peer
-    let (remote_audio_tx, remote_audio_rx) = mpsc::channel(64);
-    peer_connection.on_track(Box::new(move |track, _receiver, _transceiver| {
-        let remote_audio_tx = remote_audio_tx.clone();
-        Box::pin(async move {
-            // Read RTP packets from the remote track
-            loop {
-                match track.read_rtp().await {
-                    Ok((packet, _)) => {
-                        // Parse RTP header (12 bytes minimum)
-                        if packet.payload.len() < 12 {
-                            continue;
-                        }
-
-                        // Extract payload (skip 12-byte RTP header)
-                        let payload = &packet.payload[12..];
-
-                        // Convert i16 PCM samples to f32
-                        // The payload contains i16 samples in big-endian format
-                        let samples: AudioSamples = payload
-                            .as_chunks::<2>()
-                            .0
-                            .iter()
-                            .map(|chunk| {
-                                let i16_sample = i16::from_be_bytes([chunk[0], chunk[1]]);
-                                i16_sample as f32 / 32767.0
-                            })
-                            .collect();
-
-                        if !samples.is_empty() && remote_audio_tx.send(samples).await.is_err() {
-                            tracing::debug!("[WebRTC] Remote audio channel closed");
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        tracing::error!("[WebRTC] Error reading RTP: {e}");
-                        break;
-                    }
-                }
-            }
-        })
-    }));
-
     Ok((
         peer_connection,
-        ice_tx,
         ice_rx,
         Some(audio_track),
         remote_audio_rx,
         tasks,
     ))
+}
+
+/// Copy of a session description with the `b=AS:` bandwidth cap applied. It is re-parsed rather
+/// than edited in place, because the stack caches the parsed form. Only for the copy sent to the
+/// peer: the stack rejects a modified SDP as a local description.
+fn with_bandwidth_cap(
+    desc: &RTCSessionDescription,
+    kbps: u64,
+) -> Result<RTCSessionDescription, WebRtcError> {
+    let sdp = inject_b_as(&desc.sdp, kbps);
+    match desc.sdp_type {
+        RTCSdpType::Offer => RTCSessionDescription::offer(sdp),
+        RTCSdpType::Answer => RTCSessionDescription::answer(sdp),
+        RTCSdpType::Pranswer => RTCSessionDescription::pranswer(sdp),
+        _ => return Err(WebRtcError::SdpError("unexpected SDP type".into())),
+    }
+    .map_err(|e| WebRtcError::SdpError(e.to_string()))
 }
 
 // ---------------------------------------------------------------------------
@@ -667,5 +734,27 @@ mod tests {
     fn zero_kbps_leaves_sdp_untouched() {
         let sdp = "m=audio 9 UDP/TLS/RTP/SAVPF 111\n";
         assert_eq!(inject_b_as(sdp, 0), sdp);
+    }
+}
+
+#[cfg(test)]
+mod audio_payload_tests {
+    use super::decode_audio_payload;
+
+    #[test]
+    fn short_or_empty_payloads_are_dropped() {
+        assert!(decode_audio_payload(&[0; 11]).is_none());
+        assert!(decode_audio_payload(&[0; 12]).is_none());
+    }
+
+    #[test]
+    fn pcm_after_the_pseudo_header_decodes_to_f32() {
+        let mut payload = vec![0u8; 12];
+        payload.extend_from_slice(&16384i16.to_be_bytes());
+        payload.extend_from_slice(&(-32767i16).to_be_bytes());
+        let samples = decode_audio_payload(&payload).unwrap();
+        assert_eq!(samples.len(), 2);
+        assert!((samples[0] - 0.5).abs() < 0.001);
+        assert!((samples[1] + 1.0).abs() < 0.001);
     }
 }

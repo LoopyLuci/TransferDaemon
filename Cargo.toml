@@ -58,7 +58,7 @@ egui = "0.28"
 tonic = "0.12"
 prost = "0.13"
 bip39 = "2"
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
 base64 = "0.22"
