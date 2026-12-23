@@ -1,0 +1,13 @@
+#!/bin/sh
+# TransferDaemon: run the fast local checks before every push. GitHub Actions is not used.
+# Turn it on once per clone: git config core.hooksPath .githooks
+# Skip once: git push --no-verify        Every stage: python ci/pipeline.py
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+for py in python3 python "py -3"; do
+  if $py -c 'import sys; raise SystemExit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
+    exec $py ci/pipeline.py --fast
+  fi
+done
+echo "pre-push: Python 3.9 or newer is needed for the local checks (skip once: git push --no-verify)" >&2
+exit 1
