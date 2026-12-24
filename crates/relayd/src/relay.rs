@@ -72,6 +72,8 @@ struct Entry {
 pub struct Relay {
     table: HashMap<[u8; 32], Entry>,
     challenge: PowChallenge,
+    /// The one `challenge` replaced, still accepted: see `proves`.
+    previous: Option<PowChallenge>,
     difficulty: u32,
     /// How long (secs) a registration stays alive without a KEEPALIVE.
     ttl_secs: u64,
@@ -106,6 +108,7 @@ impl Relay {
         Self {
             table: HashMap::new(),
             challenge,
+            previous: None,
             difficulty,
             ttl_secs,
             max_payload,
@@ -171,14 +174,24 @@ impl Relay {
     /// Returns the current challenge. Rotates automatically if expired.
     pub fn current_challenge(&mut self) -> &PowChallenge {
         if self.challenge.is_expired(now_secs()) {
-            self.challenge = PowChallenge::new(self.difficulty, now_secs() + 60);
+            self.rotate_challenge();
         }
         &self.challenge
     }
 
     /// Force a challenge rotation (e.g. on load spike).
     pub fn rotate_challenge(&mut self) {
-        self.challenge = PowChallenge::new(self.difficulty, now_secs() + 60);
+        let next = PowChallenge::new(self.difficulty, now_secs() + 60);
+        self.previous = Some(std::mem::replace(&mut self.challenge, next));
+    }
+
+    /// Whether `nonce` solves the current challenge for `token`, or the one it replaced.
+    fn proves(&self, token: &[u8; 32], nonce: u64) -> bool {
+        self.challenge.verify(token, nonce)
+            || self
+                .previous
+                .as_ref()
+                .is_some_and(|c| c.verify(token, nonce))
     }
 
     /// True if a source IP may send another datagram (rate limiter).
@@ -206,7 +219,7 @@ impl Relay {
         addr: SocketAddr,
         ghost: Option<[u8; 32]>,
     ) -> Result<(), RelayError> {
-        if !self.challenge.verify(&msg.session_token, msg.pow_nonce) {
+        if !self.proves(&msg.session_token, msg.pow_nonce) {
             return Err(RelayError::InvalidPoW);
         }
         let expires_at_secs = now_secs() + self.ttl_secs;
@@ -255,7 +268,7 @@ impl Relay {
                 return Err(RelayError::PayloadTooLarge);
             }
         }
-        if !self.challenge.verify(&msg.session_token, msg.pow_nonce) {
+        if !self.proves(&msg.session_token, msg.pow_nonce) {
             return Err(RelayError::InvalidPoW);
         }
         let entry = self
@@ -307,7 +320,7 @@ impl Relay {
         msg: &LocateMsg,
         src: SocketAddr,
     ) -> Result<LocatedMsg, RelayError> {
-        if !self.challenge.verify(&msg.self_token, msg.pow_nonce) {
+        if !self.proves(&msg.self_token, msg.pow_nonce) {
             return Err(RelayError::InvalidPoW);
         }
         let now = now_secs();
@@ -331,7 +344,7 @@ impl Relay {
 
     /// Refreshes the TTL for a registered session.
     pub fn keepalive(&mut self, msg: &KeepaliveMsg) -> Result<(), RelayError> {
-        if !self.challenge.verify(&msg.session_token, msg.pow_nonce) {
+        if !self.proves(&msg.session_token, msg.pow_nonce) {
             return Err(RelayError::InvalidPoW);
         }
         let entry = self
@@ -426,6 +439,34 @@ mod tests {
 
     fn addr() -> SocketAddr {
         "127.0.0.1:9000".parse().unwrap()
+    }
+
+    /// The relay replaces its challenge on a timer and on expiry, sometimes both within a second. A client that
+    /// solved against the one just replaced holds it for most of a minute, so it stays good for one replacement.
+    #[test]
+    fn a_proof_for_the_challenge_just_replaced_is_still_accepted() {
+        let mut relay = Relay::new(12, 90, 64);
+        let t = token(0x11);
+        let held = relay.current_challenge().clone();
+        let nonce = (0u64..).find(|n| held.verify(&t, *n)).expect("a solution");
+        let register = |seq| RegisterMsg {
+            session_token: t,
+            pow_nonce: nonce,
+            seq,
+        };
+        relay.rotate_challenge();
+        assert!(!relay.current_challenge().verify(&t, nonce), "replaced");
+        relay
+            .register(&register(1), addr())
+            .expect("one replacement ago");
+        relay.rotate_challenge();
+        assert!(
+            matches!(
+                relay.register(&register(2), addr()),
+                Err(RelayError::InvalidPoW)
+            ),
+            "two replacements ago"
+        );
     }
 
     #[test]
