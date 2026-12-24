@@ -7,7 +7,7 @@ use relayd::pow::PowChallenge;
 use relayd::protocol::{encode, ChallengeMsg, ForwardMsg, KeepaliveMsg, RegisterMsg, Tag};
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::sync::Arc;
 use tokio::net::UdpSocket;
 use tokio::sync::Mutex;
@@ -34,6 +34,9 @@ pub struct RelayClient {
     challenge: Mutex<Option<PowChallenge>>,
     /// Monotonic sequence for register/keepalive replay protection.
     reg_seq: AtomicU32,
+    /// Sequence number of forwarded datagrams. Apart from `reg_seq`: counting datagrams there would carry it far ahead
+    /// of the clock, and the relay would then refuse the registrations of a restarted node.
+    forward_seq: AtomicU16,
     /// A ghost key credential (certificate + the ghost key's secret): registrations then carry it, for relays that
     /// admit only vouched-for identities (relayd::ghost).
     ghost: std::sync::Mutex<Option<(GhostCertificate, [u8; 32])>>,
@@ -93,6 +96,7 @@ impl RelayClient {
             // a restart, or a retry with a fresh client) ahead of the one before it, as long as a
             // client sends less than one a second on average (it sends one every 30-45 s).
             reg_seq: AtomicU32::new(now_secs() as u32),
+            forward_seq: AtomicU16::new(0),
             ghost: std::sync::Mutex::new(None),
             nonces: std::sync::Mutex::new(std::collections::HashMap::new()),
         };
@@ -280,7 +284,7 @@ impl RelayClient {
     pub async fn send_forward(&self, token: [u8; 32], payload: &[u8]) -> io::Result<()> {
         let challenge = self.refresh_challenge().await?;
         let nonce = self.forward_nonce(&challenge, &token);
-        let seq = (self.next_seq() & 0xFFFF) as u16;
+        let seq = self.forward_seq.fetch_add(1, Ordering::Relaxed);
         let msg = ForwardMsg {
             session_token: token,
             pow_nonce: nonce,
@@ -555,6 +559,7 @@ mod nonce_tests {
             relay_addr: "127.0.0.1:9".parse().expect("addr"),
             challenge: Mutex::new(None),
             reg_seq: AtomicU32::new(0),
+            forward_seq: AtomicU16::new(0),
             ghost: std::sync::Mutex::new(None),
             nonces: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
@@ -657,5 +662,52 @@ mod nonce_tests {
             1,
             "a full cache is cleared before the next peer is kept"
         );
+    }
+}
+
+#[cfg(test)]
+mod restart_tests {
+    use super::*;
+    use relayd::relay::Relay;
+
+    /// The real relay on a loopback port, with an easy proof of work and no rate limit to speak of.
+    async fn relay() -> SocketAddr {
+        let socket = UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind the relay");
+        let addr = socket.local_addr().expect("addr");
+        let mut core = Relay::new(1, 90, 4096);
+        core.set_rate_limit(30, 100_000);
+        tokio::spawn(relayd::server::serve(
+            Arc::new(socket),
+            Arc::new(Mutex::new(core)),
+        ));
+        addr
+    }
+
+    /// A restarted node starts its registration sequence from the clock. Datagrams it forwarded before must not have
+    /// pushed the old sequence past that, or the relay refuses the new node and keeps delivering to the dead one.
+    #[tokio::test]
+    async fn a_restarted_client_registers_after_one_that_forwarded_a_lot() {
+        let addr = relay().await;
+        let token = [5u8; 32];
+        let before = RelayClient::bind(addr).await.expect("client");
+        before.register(token).await.expect("first registration");
+        for _ in 0..500 {
+            before
+                .send_forward([9u8; 32], b"data")
+                .await
+                .expect("forward");
+        }
+        // The renewal a live node sends every 30 s.
+        before.send_register(token).await.expect("renewal");
+        tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+        drop(before);
+
+        let after = RelayClient::bind(addr).await.expect("restarted client");
+        after
+            .register(token)
+            .await
+            .expect("the restarted client is admitted");
     }
 }
