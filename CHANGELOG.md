@@ -20,6 +20,11 @@
   dropped. Each session now starts its frame numbers at a random point. Its stream ids start at a random point too, so
   a restarted peer's first stream is not taken for resends of the old process's data. This makes the first share
   listing after an Android app restart work without restarting the desktop daemon.
+- **Fix:** saving the overlay's state no longer fails with "No such file or directory" when several saves run at once,
+  as they do while a fresh node brings its first routes up. Each save writes its own temporary file.
+- **Congestion control:** a partial acknowledgement marks the frame at the gap as lost only once a later frame has
+  arrived and that frame has been out for a round trip. An acknowledgement is a snapshot, and a frame still on its way
+  was being counted as lost: the window was cut and the data resent for nothing.
 - **Fix:** a daemon from this line keeps the identity, contacts and overlay node id of a machine that ran the
   October 2.3 daemon. That daemon sealed `user_data.phrase` and `overlay/node.key` in the `TDK2` format (a header
   naming the protector, then a TPM- or DPAPI-sealed blob; DPAPI with app entropy), which this line could not open,
