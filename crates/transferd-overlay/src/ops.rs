@@ -47,6 +47,10 @@ pub async fn call(node: &Arc<OverlayNode>, op: &str, args: Value) -> Result<Valu
             let record = node.invite_accept(&invite, name)?;
             Ok(json!({"node_id": record.node_id, "name": record.name}))
         }
+        "overlay.peer_remove" => {
+            let id = str_arg(&args, "node_id")?;
+            Ok(json!({"removed": node.peer_remove(&id).await?}))
+        }
         "overlay.expose" => {
             let service = str_arg(&args, "service")?;
             let local = str_arg(&args, "local_addr")?;
@@ -215,6 +219,9 @@ pub fn operations() -> Vec<(&'static str, &'static str, bool, Value, Value)> {
         ("overlay.invite_accept", "Pair with a node from its invite (trust on first use: a changed identity is refused)", true,
             obj(json!({"invite": {"type": "string"}, "name": {"type": "string"}}), &["invite"]),
             obj(json!({"node_id": {"type": "string"}, "name": {"type": "string"}}), &[])),
+        ("overlay.peer_remove", "Unpair a node: it loses access at once and is forgotten until the two pair again", true,
+            obj(json!({"node_id": {"type": "string"}}), &["node_id"]),
+            obj(json!({"removed": {"type": "boolean"}}), &[])),
         ("overlay.expose", "Publish a local service to chosen paired nodes; nothing is exposed by default", true,
             obj(json!({"service": {"type": "string"}, "local_addr": {"type": "string", "description": "host:port to forward to"},
                        "allow": {"type": "array", "items": {"type": "string"}, "description": "node ids, and/or \"*paired\""},
@@ -466,6 +473,55 @@ mod tests {
         assert!(matches!(err, OverlayError::Unreachable { .. }), "{err}");
     }
 
+    #[tokio::test]
+    async fn removing_a_peer_ends_its_access_and_it_stays_removed_after_a_restart() {
+        let dir = std::env::temp_dir().join(format!("td-remove-{}", std::process::id()));
+        let config = |name: &str, path: Option<std::path::PathBuf>| crate::OverlayConfig {
+            listen: Some("127.0.0.1:0".parse().expect("an address")),
+            state_path: path,
+            ..crate::OverlayConfig::local(crate::NodeIdentity::generate(name))
+        };
+        let a_config = config("a", Some(dir.join("overlay.json")));
+        let a = OverlayNode::start(a_config.clone()).await.expect("a node");
+        let b = OverlayNode::start(config("b", None)).await.expect("a node");
+        call(
+            &a,
+            "overlay.expose",
+            json!({"service": "s", "local_addr": "127.0.0.1:1", "allow": [b.node_id()]}),
+        )
+        .await
+        .expect("expose");
+        b.invite_accept(&a.invite_create(600), Some("a".into()))
+            .expect("pair");
+        b.ensure_session(&a.node_id()).await.expect("a session");
+        let paired = |node: &OverlayNode| node.peer_list().iter().any(|p| p["paired"] == true);
+        for _ in 0..100 {
+            if paired(&a) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(paired(&a), "a heard b accept");
+
+        let removed = call(&a, "overlay.peer_remove", json!({"node_id": b.node_id()}))
+            .await
+            .expect("remove");
+        assert_eq!(removed["removed"], true);
+        assert!(!paired(&a));
+        assert_eq!(a.service_details()[0]["allow"], json!([]));
+
+        // The timed save must not bring it back, and nor may a restart.
+        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        assert!(!paired(&a));
+        let restarted = OverlayNode::start(a_config).await.expect("a node");
+        assert!(
+            restarted.peer_list().is_empty(),
+            "{:?}",
+            restarted.peer_list()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A relay on a real socket, running relayd's own logic, for the tests that dial through one.
     async fn a_relay() -> String {
         let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
@@ -625,6 +681,7 @@ mod tests {
                     json!({"service": "http", "local_addr": "127.0.0.1:1", "allow": []})
                 }
                 "overlay.unexpose" => json!({"service": "http"}),
+                "overlay.peer_remove" => json!({"node_id": "a".repeat(64)}),
                 "overlay.connect" | "overlay.probe" => {
                     json!({"node_id": &"a".repeat(64), "service": "http"})
                 }
