@@ -180,6 +180,8 @@ struct Inner {
     invites: parking_lot::Mutex<HashMap<[u8; 16], u64>>,
     /// The mesh DNS forwarder, when it is on.
     mesh_dns: parking_lot::Mutex<Option<Arc<crate::dns::MeshDns>>>,
+    /// Held across every read-change-write of the state file, so a timed save cannot put back what another change took out.
+    state_file: parking_lot::Mutex<()>,
     /// Its settings as last asked for, kept in the state file so a restart brings it back.
     mesh_dns_config: parking_lot::Mutex<Option<crate::dns::MeshDnsConfig>>,
     /// Hole punches we asked a peer for, by peer.
@@ -250,6 +252,7 @@ impl OverlayNode {
                 forwarders: parking_lot::Mutex::new(HashMap::new()),
                 next_link: std::sync::atomic::AtomicU32::new(1),
                 dialing: parking_lot::Mutex::new(HashMap::new()),
+                state_file: parking_lot::Mutex::new(()),
                 loads: parking_lot::Mutex::new(HashMap::new()),
                 paired: parking_lot::Mutex::new(state.nodes.keys().cloned().collect()),
                 presented: parking_lot::Mutex::new(
@@ -1116,6 +1119,7 @@ impl OverlayNode {
         if let Some(p) = self.inner.peers.lock().get_mut(peer) {
             p.reachable = direct.clone();
         }
+        let _file = self.inner.state_file.lock();
         let mut state = self.load_state();
         if let Some(node) = state.nodes.get_mut(peer) {
             if node.direct != direct {
@@ -1148,6 +1152,7 @@ impl OverlayNode {
         } else {
             name.trim().to_string()
         };
+        let file = self.inner.state_file.lock();
         let mut state = self.load_state();
         state
             .nodes
@@ -1164,6 +1169,7 @@ impl OverlayNode {
                 pairing: String::new(),
             });
         self.save_state_with(&state);
+        drop(file);
         if let Some(p) = self.inner.peers.lock().get_mut(peer) {
             if p.record.name == identity::short_name(peer) {
                 p.record.name = label.clone();
@@ -1869,6 +1875,7 @@ impl OverlayNode {
     /// we already hold a key for must keep it, so an invite that fingerprints another key is refused.
     pub fn invite_accept(&self, invite: &str, name: Option<String>) -> Result<NodeRecord> {
         let verified = identity::accept_invite(invite)?;
+        let file = self.inner.state_file.lock();
         let mut state = self.load_state();
         let known_key = state
             .nodes
@@ -1910,6 +1917,7 @@ impl OverlayNode {
             },
         );
         self.save_state_with(&state);
+        drop(file);
         self.inner.paired.lock().insert(record.node_id.clone());
         self.inner
             .fingerprints
@@ -1948,6 +1956,65 @@ impl OverlayNode {
             name: label,
             ..record
         })
+    }
+
+    /// Unpair a node: forget its pairing and key, close its session, take it out of every access list and group, and
+    /// close the local endpoints that lead to it. It gets nothing more until the two pair again. Returns whether it
+    /// was known. The other node keeps its own record of the pairing.
+    pub async fn peer_remove(&self, node_id: &str) -> Result<bool> {
+        identity::check_node_id(node_id)?;
+        let id = node_id.to_ascii_lowercase();
+        let was_paired = self.inner.paired.lock().remove(&id);
+        self.inner.presented.lock().remove(&id);
+        self.inner.fingerprints.lock().remove(&id);
+        {
+            let _file = self.inner.state_file.lock();
+            let mut state = self.load_state();
+            if state.nodes.remove(&id).is_some() {
+                self.save_state_with(&state);
+            }
+        }
+        for expose in self.inner.exposes.write().values_mut() {
+            if let Acl::Nodes(nodes) = &mut expose.allow {
+                nodes.retain(|n| n != &id);
+            }
+        }
+        for members in self.inner.groups.write().values_mut() {
+            members.retain(|m| m != &id);
+        }
+        let node_target = format!("node:{id}");
+        let endpoints: Vec<SocketAddr> = self
+            .inner
+            .connects
+            .lock()
+            .iter()
+            .filter(|(_, c)| c.target == id || c.target == node_target)
+            .map(|(addr, _)| *addr)
+            .collect();
+        for addr in endpoints {
+            self.disconnect(addr)?;
+        }
+        let peer = self.inner.peers.lock().remove(&id);
+        let was_known = was_paired || peer.is_some();
+        if let Some(peer) = peer {
+            peer.session.shutdown().await;
+        }
+        let token = identity::relay_token_for(&id);
+        for hub in self.relay_hubs() {
+            hub.forget(token).await;
+        }
+        self.inner.punching.lock().remove(&id);
+        self.inner.punch_asked.lock().remove(&id);
+        self.inner.dialing.lock().remove(&id);
+        self.inner.loads.lock().remove(&id);
+        self.save_state();
+        if was_known {
+            self.emit(OverlayEvent::new("peer.removed", &id, "unpaired"));
+            let mut record = AuditRecord::new("unpair");
+            record.peer = id;
+            self.audit(record);
+        }
+        Ok(was_known)
     }
 
     /// Publish addresses a peer may try to dial us on directly.
@@ -2008,6 +2075,7 @@ impl OverlayNode {
     }
 
     fn save_state(&self) {
+        let _file = self.inner.state_file.lock();
         let mut state = self.load_state();
         {
             let exposes = self.inner.exposes.read();
@@ -2144,6 +2212,7 @@ impl OverlayNode {
                 let live = peer.session.is_usable();
                 serde_json::json!({
                     "node_id": peer.record.node_id,
+                    "paired": self.inner.paired.lock().contains(&peer.record.node_id),
                     "name": peer.record.name,
                     "state": if live { "up" } else { "degraded" },
                     "routes": peer.session.routes(),
