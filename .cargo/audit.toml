@@ -53,4 +53,13 @@ ignore = [
     # the webrtc 0.21 migration of transferd-webrtc (a rewrite, not a version bump).
     # Time-boxed: remove by 2026-12-31 via that migration; deadline tracked by the maintainer.
     "RUSTSEC-2026-0387",
+
+    # RUSTSEC-2026-0620 — curve25519-dalek 4.1.3: scalar multiplication is wrong on the
+    # AVX-512 backend. No patched 4.x release exists; the fix is in 5.1.0 or later.
+    # Reached only through spake2 0.4 (the SPAKE2 short-code pairing in transferd-overlay).
+    # spake2's latest stable release is still on curve25519-dalek 4; its only newer version
+    # is a pre-release. The backend needs a nightly compiler and an AVX-512 CPU, and this
+    # build uses stable Rust with no simd feature enabled, so the vulnerable code is not
+    # built. Revisit when spake2 has a stable release on curve25519-dalek 5.
+    "RUSTSEC-2026-0620",
 ]
