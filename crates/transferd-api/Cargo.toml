@@ -1,0 +1,32 @@
+[package]
+name = "transferd-api"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+tonic       = "0.12"
+prost       = "0.13"
+tokio       = { workspace = true }
+async-trait = { workspace = true }
+thiserror   = { workspace = true }
+tower       = "0.4"
+http        = "1"
+dirs        = { workspace = true }
+serde       = { workspace = true }
+
+[dev-dependencies]
+tokio-stream  = { version = "0.1", features = ["net", "sync"] }
+async-stream  = "0.3"
+futures-core  = "0.3"
+
+[build-dependencies]
+tonic-build = "0.12"
+# Bundles a protoc binary so the build is hermetic (no system protoc needed on
+# CI runners / other machines).
+protoc-bin-vendored = "3"
+

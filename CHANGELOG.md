@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Core sync from Transferd (LoopyLuci/Transferd#13): a restarted node is reachable through a relay again. Forwarded
+  datagrams have their own sequence counter, and `relayd` accepts a proof for the challenge it has just replaced.
+- **Security:** `transferd-webrtc` moves to webrtc 0.21 (the sans-IO `rtc` stack), and the Ed25519 and X25519 crates to 3.0, which clears RUSTSEC-2026-0620 (curve25519-dalek) and the old webrtc-dtls dependency chain. Calls keep the same signalling JSON and audio payload layout. A local bandwidth cap is now the track's maximum bitrate; the `b=AS:` line is added to the SDP sent to the peer only, because the new stack rejects an edited local description. `RtcCallSession` gained `new_outgoing_on` and `new_incoming_on` to choose the local UDP address.
+- **Security:** upgrade the gRPC stack to tonic 0.12 and the control hub to axum 0.7, removing the vulnerable h2 0.3
+  dependency. The generated `transferd-api` client now uses prost 0.13 and tonic 0.12.
+- **Repository:** the protocol core now lives in the [Transferd](https://github.com/LoopyLuci/Transferd) repository,
+  and its files are carried here byte for byte (`core.manifest`, synced with `scripts/sync-core.sh`). The Rust
+  workspace moved from `transferdaemon/` to the repository root. The core's conformance tests moved to
+  `crates/transferd-conformance`; the daemon's fuzz targets moved to `fuzz-app/`. The `core-sync` workflow fails if
+  the two copies drift.
+- **Fix:** `run_tests.ps1` and `test_e2e_two_instance.ps1` looked for the workspace one folder above the repository.
+- **Fix:** `transferd-overlay` no longer calls the deprecated `AtomicU64::fetch_update`.
+
 - **Fix:** a peer that restarts and reconnects to a session still open on this side is heard. Its control frames
   were numbered from the start again, so they matched numbers the old process had used and were acknowledged but
   dropped. Each session now starts its frame numbers at a random point. Its stream ids start at a random point too, so
@@ -12,12 +25,38 @@
 - **Congestion control:** a partial acknowledgement marks the frame at the gap as lost only once a later frame has
   arrived and that frame has been out for a round trip. An acknowledgement is a snapshot, and a frame still on its way
   was being counted as lost: the window was cut and the data resent for nothing.
+- **Fix:** a daemon from this line keeps the identity, contacts and overlay node id of a machine that ran the
+  October 2.3 daemon. That daemon sealed `user_data.phrase` and `overlay/node.key` in the `TDK2` format (a header
+  naming the protector, then a TPM- or DPAPI-sealed blob; DPAPI with app entropy), which this line could not open,
+  so it started with no identity. The `TDK2` reader and writer (`crates/transferd/src/key_protect.rs`) now back the
+  phrase cache. `TDK2` files are read as they are; `TDP1` and plain caches are read and rewritten as `TDK2`. A
+  sealed key is never rewritten with a weaker protector.
+
+## 2.4.0 — 2026-11-08
+
+### Manage the daemon, watch what happens, and update from inside the window
+
+- **Daemon page.** Start, stop, restart, read and change `config.json`, and read the logs without leaving the window.
+- **Terminal page.** Type `/help` for the commands. `/status`, `/start`, `/stop`, `/restart`, `/config`, `/activity`,
+  `/update`, `/open` and the rest work the same in the window, in `transferd-cli term`, and over the control hub.
+- **Activity page.** Every error, warning, hub call and connection is recorded, redacted where it names a secret, and
+  kept in a rotating log (`activity.jsonl`). It can be filtered by level and category.
+- **Updates.** Manual by default. The optional modes download the new release in the background, and on Windows also
+  install it silently. Settings shows the installed version and the latest release side by side, and can save the
+  Android APK to the device (save and copy-link; sending it to a contact is not in this release).
+- **Control hub.** New `activity.*` operations, and `UpdateService` gained the update state, policy, download, APK and
+  save calls. The existing calls are unchanged.
+
+### Fixes
+
+- The recovery phrase screen centres its word grid and fits narrow windows.
+- The launcher, the window and the daemon no longer open a console window.
 
 ## 2.3.0 — 2026-10-10
 
 ### The overlay: a private network between your devices
 
-See [docs/OVERLAY.md](docs/OVERLAY.md).
+See [docs/OVERLAY_GUIDE.md](docs/OVERLAY_GUIDE.md).
 
 - **`transferd-overlay`**, inside the daemon. Paired devices expose and reach TCP services on each other through one
   encrypted session per peer, over every route that works: LAN, Tailscale, direct, or a relay.

@@ -1,0 +1,137 @@
+name: core
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '0 6 * * 1'  # weekly dependency audit
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+# Every job runs on the project's own self-hosted runners, never on a GitHub-hosted machine: Linux, plus the
+# Windows leg of the build. The repository is public, so a pull request from a fork must never run on a
+# self-hosted runner: each job below checks that the pull request comes from this repository. Runners must be
+# registered before any job starts; until one is, jobs stay queued.
+#
+# Everything in this workflow builds from this repository alone, with no daemon. The check job also installs
+# the GTK development packages that --all-features needs.
+jobs:
+  check:
+    name: format, clippy, tests
+    runs-on: [self-hosted, Linux, X64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      # --all-features builds the GTK-backed crates, which link the system GTK and glib: install their development packages.
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libappindicator3-dev libglib2.0-dev libasound2-dev libpulse-dev libxdo-dev libv4l-dev
+      # Formatting is reported but not yet enforced: the repo-wide `cargo fmt` sweep is pending.
+      - run: cargo fmt --all -- --check
+        continue-on-error: true
+      # Library and binary targets. Test code is exempt from the unwrap_used lint.
+      - run: cargo clippy --workspace --all-features -- -D warnings
+      - run: cargo test --workspace --all-features
+
+  build:
+    name: build relay binaries (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux
+            artifact: linux
+            runs_on: '["self-hosted", "Linux", "X64"]'
+          # The Windows leg needs the MSVC toolchain (Visual Studio Build Tools, C++ workload), which only the msvc runners have.
+          - label: Windows
+            artifact: windows
+            runs_on: '["self-hosted", "Windows", "X64", "msvc"]'
+          # macOS is not built here: there is no macOS self-hosted runner yet. Add it back when one is registered.
+    runs-on: ${{ fromJSON(matrix.runs_on) }}
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The Windows runner shares this PC's memory: two parallel compile jobs stay inside the paging file.
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_BUILD_JOBS=2" >> $env:GITHUB_ENV
+      - run: cargo build --release -p relayd -p transferd-relay -p transferd-cat
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transferd-core-${{ matrix.artifact }}
+          path: |
+            target/release/relayd*
+            target/release/relayd-ws*
+            target/release/dhtd*
+            target/release/transferd-cat*
+
+  fuzz:
+    name: fuzz smoke (relay protocol parser)
+    runs-on: [self-hosted, Linux, X64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-fuzz --locked
+      - run: cargo +nightly fuzz run fuzz_relay_protocol -- -max_total_time=120
+
+  python:
+    name: python (tests, including interop with the reference)
+    runs-on: [self-hosted, Linux, X64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p transferd-overlay --example interop_peer
+      - run: cargo build -p relayd --bin relayd
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e "python[test]"
+      - run: python -m pytest python/tests -q
+        env:
+          TRANSFERD_INTEROP_PEER: ${{ github.workspace }}/target/debug/examples/interop_peer
+          TRANSFERD_RELAYD: ${{ github.workspace }}/target/debug/relayd
+
+  typescript:
+    name: typescript (tests, including interop with the reference)
+    runs-on: [self-hosted, Linux, X64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p transferd-overlay --example interop_peer
+      - run: cargo build -p relayd --bin relayd
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: typescript/package-lock.json
+      - run: npm --prefix typescript ci
+      - run: npm --prefix typescript test
+        env:
+          TRANSFERD_INTEROP_PEER: ${{ github.workspace }}/target/debug/examples/interop_peer
+          TRANSFERD_RELAYD: ${{ github.workspace }}/target/debug/relayd
+
+  audit:
+    name: dependency audit
+    runs-on: [self-hosted, Linux, X64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-audit --locked
+        env:
+          RUSTFLAGS: ''  # third-party warnings must not fail the install
+      - run: cargo audit
