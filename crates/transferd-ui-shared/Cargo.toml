@@ -34,6 +34,8 @@ transferd-webrtc = { path = "../transferd-webrtc" }
 # The pages that talk to the daemon's control hub (activity, terminal, daemon and update controls).
 transferd-control = { path = "../transferd-control", default-features = false }
 transferd-activity = { path = "../transferd-activity" }
+# ADB devices over USB and Wi-Fi (the ADB page, and the monitor that keeps known devices connected).
+transferd-adb = { path = "../transferd-adb" }
 
 # Desktop notifications - notify-rust supports Linux (D-Bus) and macOS (Foundation).
 [target.'cfg(not(target_os = "windows"))'.dependencies]

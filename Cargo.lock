@@ -7597,6 +7597,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "transferd-adb"
+version = "0.1.0"
+dependencies = [
+ "dirs 5.0.1",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "transferd-api"
 version = "0.1.0"
 dependencies = [
@@ -7977,6 +7987,7 @@ dependencies = [
  "tonic",
  "tracing",
  "transferd-activity",
+ "transferd-adb",
  "transferd-api",
  "transferd-control",
  "transferd-webrtc",

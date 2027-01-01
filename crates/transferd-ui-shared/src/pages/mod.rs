@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod adb;
 pub mod chat;
 pub mod connections;
 pub mod daemon;

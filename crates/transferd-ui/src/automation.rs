@@ -160,6 +160,7 @@ const TABS: &[(&str, Tab)] = &[
     ("settings", Tab::Settings),
     ("telemetry", Tab::Telemetry),
     ("connections", Tab::Connections),
+    ("adb", Tab::Adb),
 ];
 
 fn tab_name(t: Tab) -> &'static str {
